@@ -1,0 +1,820 @@
+use std::cell::RefCell;
+
+use picagil::{
+    clipboard::{CopyError, PreparedDib},
+    editor::Editor,
+    model::{Point, Rect, TextStyle, Tile, Tool},
+};
+use windows::{
+    Win32::{
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, UpdateWindow},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{
+            HiDpi::GetDpiForWindow,
+            Input::{Ime::ImmGetVirtualKey, KeyboardAndMouse::*},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::{Error, Result as WinResult, w},
+};
+use windows_numerics::Matrix3x2;
+
+use crate::{
+    dialogs,
+    native_edit::EDIT_EVENT,
+    render::{Graphics, Preview},
+    text_box::{Grip, MAX_FONT, MIN_FONT, TextDrag},
+    toolbar::{Action, Toolbar},
+};
+
+#[path = "text_session.rs"]
+mod text_session;
+use text_session::ActiveText;
+
+const RETRY_TIMER: usize = 1;
+const CARET_TIMER: usize = 2;
+const SHOW_SETTINGS: u32 = WM_APP + 11;
+const CLASS: windows::core::PCWSTR = w!("PicagilOverlay");
+
+#[cfg(test)]
+#[path = "overlay_tests.rs"]
+mod tests;
+
+type Publish = fn(&mut PreparedDib, HWND) -> Result<(), CopyError>;
+
+// 창과 Direct2D 자원은 창을 만든 스레드에서만 사용한다.
+thread_local! {
+    static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+}
+
+struct Window(HWND);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.0);
+        }
+    }
+}
+
+struct Monitor {
+    preview: Preview,
+    window: Window,
+    bounds: Rect,
+    dpi: f32,
+}
+
+struct PendingCopy {
+    dib: PreparedDib,
+    remaining: u8,
+}
+
+struct Session {
+    // 입력 컨트롤을 부모 창보다 먼저 해제한다.
+    active: Option<ActiveText>,
+    text_drag: Option<TextDrag>,
+    text_style: TextStyle,
+    dialog: Option<Action>,
+    custom_colors: [COLORREF; 16],
+    monitors: Vec<Monitor>,
+    primary: usize,
+    graphics: Graphics,
+    tiles: Vec<Tile>,
+    editor: Editor,
+    toolbar: Toolbar,
+    publish: Publish,
+    pending: Option<PendingCopy>,
+    notice: Option<String>,
+    fatal: Option<String>,
+    closing: bool,
+}
+
+pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
+    let session = Session::new(tiles, PreparedDib::try_publish)
+        .map_err(|e| format!("편집 창을 준비하지 못했습니다. {e}"))?;
+    let windows: Vec<_> = session.monitors.iter().map(|m| m.window.0).collect();
+    let active = session.owner();
+    SESSION.with(|cell| cell.replace(Some(session)));
+    unsafe {
+        for &hwnd in &windows {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        let _ = SetForegroundWindow(active);
+        let _ = SetFocus(Some(active));
+        for hwnd in windows {
+            let _ = UpdateWindow(hwnd);
+        }
+    }
+    let mut message = MSG::default();
+    let mut result = Ok(());
+    loop {
+        match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
+            -1 => {
+                result = Err(format!(
+                    "창 메시지를 읽지 못했습니다. {}",
+                    Error::from_thread()
+                ));
+                break;
+            }
+            0 => break,
+            _ => dispatch_input(&mut message),
+        }
+    }
+    // 창 소멸 중에도 Windows가 콜백을 보낼 수 있으므로 먼저 세션을 분리한다.
+    if let Some(mut session) = SESSION.with(|cell| cell.take()) {
+        session.stop_retry();
+        session.release_mouse();
+        if let Some(error) = session.fatal.take() {
+            result = Err(error);
+        }
+    }
+    result
+}
+
+fn dispatch_input(message: &mut MSG) {
+    let mut translate = true;
+    if matches!(
+        message.message,
+        WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_IME_CHAR | WM_SYSKEYDOWN | WM_SYSKEYUP
+    ) {
+        let (overlay, input) = SESSION.with(|cell| {
+            let session = cell.borrow();
+            let Some(app) = session
+                .as_ref()
+                .filter(|s| !s.closing && s.dialog.is_none())
+            else {
+                return (false, None);
+            };
+            (
+                app.monitors.iter().any(|m| m.window.0 == message.hwnd),
+                app.active.as_ref().map(|a| a.input.hwnd()),
+            )
+        });
+        // IME가 처리하는 키의 원래 값은 대상 창 변경과 TranslateMessage 전에 조회한다.
+        if message.message == WM_KEYDOWN
+            && message.wParam.0 == VK_PROCESSKEY.0 as usize
+            && (overlay || input == Some(message.hwnd))
+        {
+            let key = VIRTUAL_KEY(unsafe { ImmGetVirtualKey(message.hwnd) } as u16);
+            let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+            let shortcut = match (input.is_some(), ctrl) {
+                (_, _) if [VK_RETURN, VK_ESCAPE, VK_TAB].contains(&key) => true,
+                (true, true) => [VK_A, VK_B, VK_I, VK_U, VK_0, VK_NUMPAD0].contains(&key),
+                (false, true) => [VK_Z, VK_0, VK_NUMPAD0].contains(&key),
+                (false, false) => [VK_T, VK_S].contains(&key),
+                _ => false,
+            };
+            if shortcut {
+                message.wParam = WPARAM(key.0 as usize);
+                translate = false;
+            }
+        }
+        // 다른 모니터의 창에 먼저 도착한 문자도 현재 편집기에 한 번만 전달한다.
+        if overlay && let Some(child) = input {
+            unsafe {
+                let _ = SetFocus(Some(child));
+            }
+            message.hwnd = child;
+        }
+    }
+    unsafe {
+        if translate {
+            let _ = TranslateMessage(message);
+        }
+        DispatchMessageW(message);
+    }
+}
+
+impl Session {
+    fn new(tiles: Vec<Tile>, publish: Publish) -> WinResult<Self> {
+        let mut pointer = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut pointer) };
+        let primary = tiles
+            .iter()
+            .position(|t| t.bounds.contains(point(pointer)))
+            .unwrap_or(0);
+        let graphics = Graphics::new()?;
+        let instance = unsafe { GetModuleHandleW(None)? }.into();
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(window_proc),
+            lpszClassName: CLASS,
+            hIcon: unsafe { LoadIconW(Some(instance), windows::core::PCWSTR(101 as _))? },
+            hInstance: instance,
+            ..Default::default()
+        };
+        if unsafe { RegisterClassW(&class) } == 0 {
+            return Err(Error::from_thread());
+        }
+        let mut monitors = Vec::with_capacity(tiles.len());
+        for tile in &tiles {
+            let bounds = tile.bounds;
+            let window = Window(unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                    CLASS,
+                    w!("Picagil"),
+                    WS_POPUP,
+                    bounds.left,
+                    bounds.top,
+                    bounds.width(),
+                    bounds.height(),
+                    None,
+                    None,
+                    Some(instance),
+                    None,
+                )?
+            });
+            let dpi = unsafe { GetDpiForWindow(window.0) }.max(96) as f32 / 96.0;
+            let preview = Preview::new(&graphics, window.0, bounds, false)
+                .or_else(|_| Preview::new(&graphics, window.0, bounds, true))?;
+            monitors.push(Monitor {
+                preview,
+                window,
+                bounds,
+                dpi,
+            });
+        }
+        let toolbar = Toolbar::new(monitors[primary].bounds, monitors[primary].dpi);
+        let editor = Editor::new(tiles.iter().map(|t| t.bounds).collect());
+        Ok(Self {
+            active: None,
+            text_drag: None,
+            text_style: TextStyle::default(),
+            dialog: None,
+            custom_colors: [COLORREF(0xffffff); 16],
+            monitors,
+            primary,
+            graphics,
+            tiles,
+            editor,
+            toolbar,
+            publish,
+            pending: None,
+            notice: None,
+            fatal: None,
+            closing: false,
+        })
+    }
+
+    fn owner(&self) -> HWND {
+        self.monitors[self.primary].window.0
+    }
+
+    fn repaint(&self) {
+        for monitor in &self.monitors {
+            unsafe {
+                let _ = InvalidateRect(Some(monitor.window.0), None, false);
+            }
+        }
+    }
+
+    fn paint(&mut self, index: usize) -> WinResult<()> {
+        let style = self.font_style().clone();
+        let draft = self.active.as_ref().map(|a| &a.draft);
+        let monitor = &mut self.monitors[index];
+        let bounds = monitor.bounds;
+        let dpi = monitor.dpi;
+        let paint_ui = |canvas: &crate::render::Canvas| {
+            if index != self.primary {
+                return;
+            }
+            self.toolbar.paint(
+                canvas,
+                &self.graphics,
+                &self.editor,
+                bounds,
+                self.notice.is_some() && self.editor.copy_rect().is_some(),
+                &style,
+            );
+            if let Some(notice) = &self.notice {
+                let (scale, r) = self.toolbar.notice_layout(bounds);
+                canvas.transform(Matrix3x2::scale(scale, scale));
+                canvas.panel(r, 10.0, 0x401923, 0.98);
+                canvas.text(notice, r, &self.graphics.label, 0xffe9ec);
+            }
+        };
+        if monitor
+            .preview
+            .paint(
+                &self.graphics,
+                &self.tiles,
+                &self.editor,
+                draft,
+                dpi,
+                paint_ui,
+            )
+            .is_err()
+        {
+            // 장치가 사라지면 원본과 편집 상태를 유지한 채 소프트웨어 타깃으로 재생성한다.
+            monitor.preview = Preview::new(&self.graphics, monitor.window.0, bounds, true)?;
+            monitor.preview.paint(
+                &self.graphics,
+                &self.tiles,
+                &self.editor,
+                draft,
+                dpi,
+                paint_ui,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn release_mouse(&self) {
+        unsafe {
+            if self.monitors.iter().any(|m| m.window.0 == GetCapture()) {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.closing = true;
+        self.stop_retry();
+        self.release_mouse();
+        unsafe { PostQuitMessage(0) };
+    }
+
+    fn stop_retry(&mut self) {
+        if self.pending.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.owner()), RETRY_TIMER);
+            }
+        }
+    }
+
+    fn start_copy(&mut self) {
+        if self.active.is_some() || self.interacting() {
+            return;
+        }
+        let Some(selection) = self.editor.copy_rect() else {
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        self.notice = None;
+        let dib = self
+            .graphics
+            .compose(&self.tiles, &self.editor.marks, selection)
+            .map_err(|e| format!("선택한 영역을 합성할 수 없습니다. {e}"))
+            .and_then(|image| PreparedDib::new(&image));
+        match dib {
+            Ok(dib) => {
+                self.pending = Some(PendingCopy { dib, remaining: 6 });
+                self.try_copy();
+            }
+            Err(reason) => self.copy_failed(reason),
+        }
+    }
+
+    fn try_copy(&mut self) {
+        let owner = self.owner();
+        let Some(copy) = self.pending.as_mut() else {
+            return;
+        };
+        match (self.publish)(&mut copy.dib, owner) {
+            Ok(()) => self.close(),
+            Err(CopyError::Busy) => {
+                if copy.remaining > 0
+                    && unsafe { SetTimer(Some(owner), RETRY_TIMER, 60, None) } != 0
+                {
+                    copy.remaining -= 1;
+                } else {
+                    self.copy_failed(
+                        "클립보드를 열 수 없습니다. 잠시 후 Enter로 다시 복사하세요.".into(),
+                    );
+                }
+            }
+            Err(CopyError::Failed(reason)) => self.copy_failed(reason),
+        }
+    }
+
+    fn copy_failed(&mut self, reason: String) {
+        self.stop_retry();
+        self.notice = Some(reason);
+        self.toolbar.visible = true;
+        self.repaint();
+    }
+
+    fn interacting(&self) -> bool {
+        self.editor.dragging()
+            || self.editor.panning()
+            || self.text_drag.is_some()
+            || self.toolbar.pressed.is_some()
+    }
+
+    fn toggle_toolbar(&mut self) {
+        self.toolbar.visible = !self.toolbar.visible;
+        self.toolbar.hover = None;
+        self.repaint();
+    }
+
+    fn action(&mut self, action: Action) {
+        if action == Action::Close {
+            return self.close();
+        }
+        if self.pending.is_some() || !action.enabled(&self.editor) {
+            return;
+        }
+        self.notice = None;
+        match action {
+            Action::Tool(tool) => {
+                if tool != Tool::Text {
+                    self.finish_text(true);
+                }
+                self.editor.set_tool(tool);
+                self.update_toolbar();
+            }
+            Action::Width(w) => self.editor.style.width = w as f32,
+            Action::Color(rgb) if self.editor.tool == Tool::Text => {
+                self.change_font(|s| s.color = rgb)
+            }
+            Action::Color(rgb) => self.editor.style.color = rgb,
+            Action::PickColor | Action::Font | Action::Size(0) => {
+                if let Some(a) = &self.active {
+                    a.input.complete_ime();
+                    self.sync_text();
+                }
+                self.dialog = Some(action);
+                if unsafe { PostMessageW(Some(self.owner()), SHOW_SETTINGS, WPARAM(0), LPARAM(0)) }
+                    .is_err()
+                {
+                    self.dialog = None;
+                    self.notice = Some("설정 창을 열 수 없습니다.".into());
+                }
+            }
+            Action::Size(delta) => self.change_font(|s| {
+                s.size = s
+                    .size
+                    .saturating_add_signed(delta)
+                    .clamp(MIN_FONT, MAX_FONT)
+            }),
+            Action::Bold => self.change_font(|s| s.bold = !s.bold),
+            Action::Italic => self.change_font(|s| s.italic = !s.italic),
+            Action::Underline => self.change_font(|s| s.underline = !s.underline),
+            Action::Align(align) => self.change_font(|s| s.align = align),
+            Action::FinishText => self.finish_text(true),
+            Action::DeleteText => self.delete_text(),
+            Action::Undo => self.editor.undo(),
+            Action::ResetZoom => {
+                self.editor.reset_view();
+                self.position_ime();
+            }
+            Action::Copy => return self.start_copy(),
+            Action::Panel | Action::Close => return,
+        }
+        self.refocus_text();
+        self.repaint();
+    }
+
+    fn key(&mut self, key: u16) {
+        if key == VK_ESCAPE.0 {
+            if self.pending.is_some() {
+                self.stop_retry();
+            } else if self.interacting() {
+                self.cancel_text_drag();
+                self.editor.cancel_drag();
+                self.toolbar.pressed = None;
+            } else if self.active.is_some() {
+                self.finish_text(false);
+            } else if self.editor.esc() {
+                return self.close();
+            }
+            self.update_toolbar();
+            self.release_mouse();
+            self.notice = None;
+            self.repaint();
+            return;
+        }
+        if self.interacting() || self.pending.is_some() {
+            return;
+        }
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        if let Some(a) = &self.active {
+            // 다른 모니터의 창이 활성화된 순간에도 편집 키를 복사 명령으로 해석하지 않는다.
+            a.input.focus();
+            unsafe {
+                SendMessageW(
+                    a.input.hwnd(),
+                    WM_KEYDOWN,
+                    Some(WPARAM(key as usize)),
+                    Some(LPARAM(0)),
+                );
+            }
+            return;
+        }
+        match (key, ctrl) {
+            (k, true) if k == VK_Z.0 => self.action(Action::Undo),
+            (k, true) if k == VK_0.0 || k == VK_NUMPAD0.0 => self.action(Action::ResetZoom),
+            (k, false) if k == VK_S.0 => self.action(Action::Tool(Tool::Select)),
+            (k, false) if k == VK_T.0 => self.action(Action::Tool(Tool::Text)),
+            (k, false) if k == VK_RETURN.0 => self.action(Action::Copy),
+            (k, false) if k == VK_TAB.0 => self.toggle_toolbar(),
+            _ => {}
+        }
+    }
+
+    fn set_cursor(&self, p: Point, dpi: f32) {
+        let id = if self.editor.panning() {
+            IDC_SIZEALL
+        } else if self.editor.dragging() {
+            IDC_CROSS
+        } else if let Some(action) = self.toolbar.hit(p) {
+            if action.enabled(&self.editor) {
+                IDC_HAND
+            } else {
+                IDC_ARROW
+            }
+        } else {
+            match self.grip_at(p, dpi) {
+                Some(Grip::Move) => IDC_SIZEALL,
+                Some(Grip::Resize(0, _)) => IDC_SIZENS,
+                Some(Grip::Resize(_, 0)) => IDC_SIZEWE,
+                Some(Grip::Resize(x, y)) if x == y => IDC_SIZENWSE,
+                Some(Grip::Resize(_, _)) => IDC_SIZENESW,
+                None if self.editor.tool == Tool::Text
+                    || (self.editor.tool != Tool::Select && self.editor.text_at(p).is_some()) =>
+                {
+                    IDC_IBEAM
+                }
+                None => IDC_CROSS,
+            }
+        };
+        unsafe {
+            if let Ok(cursor) = LoadCursorW(None, id) {
+                SetCursor(Some(cursor));
+            }
+        }
+    }
+
+    fn pointer(&mut self, hwnd: HWND, msg: u32, p: Point, dpi: f32) {
+        let hit = self.toolbar.hit(p);
+        match msg {
+            WM_RBUTTONDOWN => {
+                if self.interacting()
+                    || hit.is_some()
+                    || self.pending.is_some()
+                    || !self.editor.begin_pan(p)
+                {
+                    return;
+                }
+                unsafe {
+                    SetCapture(hwnd);
+                }
+                self.toolbar.hover = None;
+                self.set_cursor(p, dpi);
+            }
+            WM_RBUTTONUP if self.editor.panning() => {
+                self.editor.pan_to(p);
+                self.editor.end_pan();
+                self.release_mouse();
+                self.set_cursor(p, dpi);
+                self.refocus_text();
+                self.repaint();
+            }
+            WM_LBUTTONDOWN => {
+                if self.interacting() {
+                    return;
+                }
+                self.editor.clear_wheel();
+                if self.pending.is_some() && hit != Some(Action::Close) {
+                    return;
+                }
+                if let Some(action) = hit {
+                    if !action.enabled(&self.editor) {
+                        return;
+                    }
+                    self.toolbar.pressed = hit;
+                    self.toolbar.hover = hit;
+                } else {
+                    self.notice = None;
+                    if !self.text_down(hwnd, p, dpi) && !self.editor.begin(p) {
+                        return;
+                    }
+                    self.toolbar.hover = None;
+                }
+                unsafe {
+                    SetCapture(hwnd);
+                }
+                self.repaint();
+            }
+            WM_MOUSEMOVE => {
+                if self.editor.panning() {
+                    self.editor.pan_to(p);
+                    self.position_ime();
+                    self.repaint();
+                } else if self.text_drag.is_some() {
+                    self.drag_text(p);
+                } else if self.editor.dragging() {
+                    self.editor.drag(p);
+                    self.repaint();
+                } else if self.toolbar.hover != hit {
+                    self.toolbar.hover = hit;
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.owner()), None, false);
+                    }
+                }
+            }
+            WM_LBUTTONUP if !self.editor.panning() => {
+                let pressed = self.toolbar.pressed.take();
+                if self.text_drag.is_some() {
+                    self.drag_text(p);
+                    self.text_drag = None;
+                } else if self.editor.dragging() {
+                    self.editor.finish(p);
+                }
+                self.release_mouse();
+                self.toolbar.hover = hit;
+                if let Some(action) = pressed
+                    && hit == Some(action)
+                {
+                    self.action(action);
+                }
+                if !self.closing {
+                    self.refocus_text();
+                    self.repaint();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
+        if self.closing {
+            return;
+        }
+        if self.dialog.is_some() && !matches!(msg, WM_PAINT | WM_CLOSE | WM_DISPLAYCHANGE) {
+            return;
+        }
+        let Some(index) = self.monitors.iter().position(|m| m.window.0 == hwnd) else {
+            return;
+        };
+        match msg {
+            WM_PAINT => {
+                if let Err(error) = self.paint(index) {
+                    self.fatal = Some(format!("화면을 그릴 수 없습니다. {error}"));
+                    self.close();
+                }
+            }
+            WM_CLOSE => self.close(),
+            WM_DISPLAYCHANGE => {
+                self.fatal =
+                    Some("모니터 구성이 변경되었습니다. 다시 실행해 화면을 캡처하세요.".into());
+                self.close();
+            }
+            WM_KEYDOWN if lp.0 & (1 << 30) == 0 => self.key(wp.0 as u16),
+            EDIT_EVENT => self.text_event(lp.0, wp.0),
+            WM_TIMER if wp.0 == CARET_TIMER => {
+                if let Some(active) = self.active.as_mut() {
+                    let draft = &mut active.draft;
+                    if draft.selection.0 == draft.selection.1 {
+                        draft.caret_on = !draft.caret_on;
+                        self.repaint();
+                    }
+                }
+            }
+            WM_TIMER if wp.0 == RETRY_TIMER => self.try_copy(),
+            WM_CANCELMODE | WM_CAPTURECHANGED => {
+                self.cancel_text_drag();
+                self.editor.cancel_drag();
+                self.toolbar.pressed = None;
+                if msg == WM_CANCELMODE {
+                    self.release_mouse();
+                }
+                self.repaint();
+            }
+            WM_SETCURSOR => {
+                let mut pt = POINT::default();
+                if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                    self.set_cursor(point(pt), self.monitors[index].dpi);
+                }
+            }
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                let bounds = self.monitors[index].bounds;
+                let local = mouse_position(lp);
+                self.pointer(
+                    hwnd,
+                    msg,
+                    Point::new(local.x + bounds.left as f64, local.y + bounds.top as f64),
+                    self.monitors[index].dpi,
+                );
+            }
+            WM_MOUSEWHEEL => {
+                // 휠은 창 내부가 아닌 화면 좌표로 도착한다.
+                let p = mouse_position(lp);
+                if self.toolbar.hit(p).is_some() || self.interacting() || self.pending.is_some() {
+                    self.editor.clear_wheel();
+                } else {
+                    self.editor.wheel(p, (wp.0 >> 16) as i16 as i32);
+                    self.position_ime();
+                    self.repaint();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// 공용 대화상자 자체가 Windows 메시지를 처리하므로 세션 대여를 풀고 창을 연다.
+fn show_settings(hwnd: HWND) {
+    enum Choice {
+        Color(u32),
+        Font(TextStyle),
+    }
+    let request = SESSION.with(|cell| {
+        let session = cell.try_borrow().ok()?;
+        let app = session.as_ref()?;
+        let action = app.dialog?;
+        if app.closing || app.owner() != hwnd {
+            return None;
+        }
+        let color = if app.editor.tool == Tool::Text {
+            app.font_style().color
+        } else {
+            app.editor.style.color
+        };
+        Some((action, color, app.font_style().clone(), app.custom_colors))
+    });
+    let Some((action, color, style, mut swatches)) = request else {
+        return;
+    };
+    let chosen = if action == Action::PickColor {
+        dialogs::color(hwnd, color, &mut swatches).map(|rgb| rgb.map(Choice::Color))
+    } else {
+        dialogs::font(hwnd, &style).map(|font| font.map(Choice::Font))
+    };
+    SESSION.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let Some(app) = session.as_mut() else {
+            return;
+        };
+        app.dialog = None;
+        if app.closing {
+            return;
+        }
+        app.custom_colors = swatches;
+        match chosen {
+            Ok(Some(Choice::Color(rgb))) => app.action(Action::Color(rgb)),
+            Ok(Some(Choice::Font(font))) => app.change_font(|style| *style = font),
+            Ok(None) => {}
+            Err(reason) => app.notice = Some(reason),
+        }
+        app.refocus_text();
+        app.repaint();
+    });
+}
+
+fn point(p: POINT) -> Point {
+    Point::new(p.x as f64, p.y as f64)
+}
+
+fn mouse_position(lp: LPARAM) -> Point {
+    Point::new(lp.0 as i16 as f64, (lp.0 >> 16) as i16 as f64)
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // 시스템 메뉴가 없는 팝업에서도 닫기 명령과 Alt+F4가 같은 세션을 종료한다.
+    let msg = match msg {
+        WM_SYSCOMMAND if wp.0 & 0xfff0 == SC_CLOSE as usize => WM_CLOSE,
+        WM_SYSKEYDOWN if wp.0 == VK_F4.0 as usize && lp.0 & (1 << 29) != 0 => WM_CLOSE,
+        other => other,
+    };
+    match msg {
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_CONTEXTMENU => return LRESULT(0),
+        SHOW_SETTINGS => {
+            show_settings(hwnd);
+            return LRESULT(0);
+        }
+        WM_PAINT | WM_CLOSE | WM_KEYDOWN | WM_TIMER | WM_CANCELMODE | WM_CAPTURECHANGED
+        | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
+        | WM_MOUSEWHEEL | WM_DISPLAYCHANGE | EDIT_EVENT => {}
+        WM_SETCURSOR if lp.0 as u16 == HTCLIENT as u16 => {}
+        _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+    let mut painting = PAINTSTRUCT::default();
+    if msg == WM_PAINT {
+        unsafe {
+            let _ = BeginPaint(hwnd, &mut painting);
+        }
+    }
+    SESSION.with(|cell| {
+        // ReleaseCapture처럼 동기적으로 재진입하는 알림은 바깥 입력 처리가 정리한다.
+        if let Ok(mut session) = cell.try_borrow_mut()
+            && let Some(app) = session.as_mut()
+        {
+            app.handle(hwnd, msg, wp, lp);
+        } else if msg == WM_CLOSE {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, wp, lp);
+            }
+        }
+    });
+    if msg == WM_PAINT {
+        unsafe {
+            let _ = EndPaint(hwnd, &painting);
+        }
+    }
+    LRESULT((msg == WM_SETCURSOR) as isize)
+}

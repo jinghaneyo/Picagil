@@ -1,0 +1,538 @@
+use picagil::{
+    editor::Editor,
+    model::{Point, Rect, Style, TextAlign, TextStyle, Tool},
+};
+use windows_numerics::Matrix3x2;
+
+use crate::{
+    render::{BoxF, Canvas, Graphics, area},
+    text_box::{MAX_FONT, MIN_FONT},
+};
+
+const WIDTH: f32 = 184.0;
+const HEIGHT: f32 = 562.0;
+const TEXT_EXTRA: f32 = 128.0;
+const PANEL: u32 = 0x191f2a;
+const SURFACE: u32 = 0x252e3b;
+const HOVER: u32 = 0x354152;
+const TEXT: u32 = 0xf5f7fa;
+const SUBTLE: u32 = 0xadb9ca;
+const MINT: u32 = 0x65e8cc;
+const ACTIVE: u32 = 0x193e3e;
+const INK: u32 = 0x0d2524;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Panel,
+    ResetZoom,
+    Tool(Tool),
+    Color(u32),
+    PickColor,
+    Font,
+    Size(i32),
+    Bold,
+    Italic,
+    Underline,
+    Align(TextAlign),
+    FinishText,
+    DeleteText,
+    Width(u8),
+    Undo,
+    Copy,
+    Close,
+}
+
+impl Action {
+    pub fn enabled(self, editor: &Editor) -> bool {
+        match self {
+            Self::Panel => false,
+            Self::Undo => editor.can_undo(),
+            Self::Copy => editor.copy_rect().is_some(),
+            _ => true,
+        }
+    }
+}
+
+pub struct Toolbar {
+    origin: Point,
+    scale: f32,
+    height: f32,
+    text_mode: bool,
+    editing: bool,
+    buttons: Vec<(Action, BoxF)>,
+    pub visible: bool,
+    pub hover: Option<Action>,
+    pub pressed: Option<Action>,
+}
+
+impl Toolbar {
+    pub fn new(bounds: Rect, dpi: f32) -> Self {
+        Self::layout(bounds, dpi, false, false)
+    }
+
+    pub fn update(&mut self, bounds: Rect, dpi: f32, text_mode: bool, editing: bool) {
+        if (self.text_mode, self.editing) != (text_mode, editing) {
+            let visible = self.visible;
+            *self = Self::layout(bounds, dpi, text_mode, editing);
+            self.visible = visible;
+        }
+    }
+
+    fn layout(bounds: Rect, dpi: f32, text_mode: bool, editing: bool) -> Self {
+        let extra = if text_mode { TEXT_EXTRA } else { 0.0 };
+        let height = HEIGHT + extra;
+        let scale = dpi
+            .min(bounds.height() as f32 / (height + 24.0))
+            .min(bounds.width() as f32 / (WIDTH + 32.0));
+        let origin = Point::new(
+            (bounds.right as f64 - (WIDTH + 16.0) as f64 * scale as f64).round(),
+            (bounds.top as f64 + (bounds.height() as f64 - height as f64 * scale as f64) / 2.0)
+                .round(),
+        );
+        // 그리기와 입력 판정이 동일한 사각형 목록을 사용한다.
+        let mut buttons = vec![(Action::ResetZoom, area(116.0, 13.0, 54.0, 27.0))];
+        for (i, tool) in [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen]
+            .into_iter()
+            .enumerate()
+        {
+            buttons.push((
+                Action::Tool(tool),
+                area(
+                    14.0 + (i % 2) as f32 * 81.0,
+                    63.0 + (i / 2) as f32 * 60.0,
+                    75.0,
+                    54.0,
+                ),
+            ));
+        }
+        buttons.push((Action::Tool(Tool::Text), area(14.0, 183.0, 156.0, 34.0)));
+        buttons.push((Action::PickColor, area(89.0, 221.0, 81.0, 22.0)));
+        for (i, rgb) in [
+            Style::default().color,
+            0x3986ff,
+            0x24c879,
+            0xffce43,
+            0x000000,
+            0xffffff,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            buttons.push((
+                Action::Color(rgb),
+                area(11.5 + i as f32 * 27.0, 245.0, 26.0, 27.0),
+            ));
+        }
+        if text_mode {
+            buttons.extend([
+                (Action::Font, area(14.0, 300.0, 156.0, 32.0)),
+                (Action::Size(-1), area(14.0, 338.0, 36.0, 32.0)),
+                (Action::Size(0), area(56.0, 338.0, 72.0, 32.0)),
+                (Action::Size(1), area(134.0, 338.0, 36.0, 32.0)),
+            ]);
+            for (i, (style, align)) in [
+                (Action::Bold, TextAlign::Left),
+                (Action::Italic, TextAlign::Center),
+                (Action::Underline, TextAlign::Right),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = 14.0 + i as f32 * 54.0;
+                buttons.push((style, area(x, 376.0, 48.0, 32.0)));
+                buttons.push((Action::Align(align), area(x, 414.0, 48.0, 32.0)));
+            }
+        } else {
+            for (i, width) in [2, 4, 8].into_iter().enumerate() {
+                buttons.push((
+                    Action::Width(width),
+                    area(14.0 + i as f32 * 54.0, 301.0, 48.0, 32.0),
+                ));
+            }
+        }
+        if editing {
+            buttons.push((Action::FinishText, area(14.0, 344.0 + extra, 102.0, 34.0)));
+            buttons.push((Action::DeleteText, area(122.0, 344.0 + extra, 48.0, 34.0)));
+        } else {
+            buttons.push((Action::Undo, area(14.0, 344.0 + extra, 156.0, 34.0)));
+        }
+        buttons.extend([
+            (
+                Action::Tool(Tool::Select),
+                area(14.0, 385.0 + extra, 156.0, 40.0),
+            ),
+            (Action::Copy, area(14.0, 433.0 + extra, 156.0, 44.0)),
+            (Action::Close, area(14.0, 485.0 + extra, 156.0, 36.0)),
+        ]);
+        Self {
+            origin,
+            scale,
+            height,
+            text_mode,
+            editing,
+            buttons,
+            visible: true,
+            hover: None,
+            pressed: None,
+        }
+    }
+
+    pub fn notice_layout(&self, bounds: Rect) -> (f32, BoxF) {
+        // 메뉴 아래 공간이 좁으면 왼쪽에만 표시해 누를 수 있는 버튼을 가리지 않는다.
+        let below = (bounds.bottom as f64 - self.origin.y) as f32 - self.height * self.scale;
+        let available = if self.visible && below < 72.0 * self.scale {
+            (self.origin.x - bounds.left as f64) as f32
+        } else {
+            bounds.width() as f32
+        };
+        let scale = self.scale.min(available / 440.0);
+        let w = available / scale;
+        let width = (w - 24.0).min(580.0);
+        let r = area(
+            (w - width) / 2.0,
+            bounds.height() as f32 / scale - 60.0,
+            width,
+            42.0,
+        );
+        (scale, r)
+    }
+
+    pub fn hit(&self, screen: Point) -> Option<Action> {
+        if !self.visible {
+            return None;
+        }
+        let x = ((screen.x - self.origin.x) / self.scale as f64) as f32;
+        let y = ((screen.y - self.origin.y) / self.scale as f64) as f32;
+        if !(0.0..WIDTH).contains(&x) || !(0.0..self.height).contains(&y) {
+            return None;
+        }
+        Some(
+            self.buttons
+                .iter()
+                .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                .map_or(Action::Panel, |(action, _)| *action),
+        )
+    }
+
+    pub fn paint(
+        &self,
+        c: &Canvas,
+        g: &Graphics,
+        editor: &Editor,
+        bounds: Rect,
+        retry: bool,
+        style: &TextStyle,
+    ) {
+        if !self.visible {
+            return;
+        }
+        c.transform(Matrix3x2 {
+            M11: self.scale,
+            M22: self.scale,
+            M31: (self.origin.x - bounds.left as f64) as f32,
+            M32: (self.origin.y - bounds.top as f64) as f32,
+            ..Default::default()
+        });
+        let panel = area(0.0, 0.0, WIDTH, self.height);
+        for n in 1..=8 {
+            let spread = n as f32 * 1.25;
+            c.panel(
+                area(
+                    -spread,
+                    3.0 - spread,
+                    WIDTH + spread * 2.0,
+                    self.height + spread * 2.0,
+                ),
+                18.0 + spread,
+                0x050814,
+                0.027,
+            );
+        }
+        c.panel(panel, 18.0, PANEL, 1.0);
+        c.border(panel, 18.0, 0x414c5e, 1.0);
+        logo(c);
+        c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
+        c.fill(area(14.0, 51.0, 156.0, 1.0), 0x303948, 1.0);
+        let active_color = if self.text_mode {
+            style.color
+        } else {
+            editor.style.color
+        };
+        c.text("색상", area(11.0, 220.0, 35.0, 24.0), &g.small, SUBTLE);
+        if self.text_mode {
+            c.text("글꼴", area(11.0, 274.0, 35.0, 24.0), &g.small, SUBTLE);
+            c.text(
+                "Ctrl+Enter  ·  줄바꿈",
+                area(10.0, 446.0, 164.0, 26.0),
+                &g.small,
+                SUBTLE,
+            );
+        } else {
+            c.text("굵기", area(11.0, 274.0, 35.0, 24.0), &g.small, SUBTLE);
+            c.text(
+                &format!("{} px", editor.style.width),
+                area(131.0, 274.0, 44.0, 24.0),
+                &g.small,
+                SUBTLE,
+            );
+        }
+        for &(action, r) in &self.buttons {
+            let enabled = action.enabled(editor)
+                && match action {
+                    Action::Size(-1) => style.size > MIN_FONT,
+                    Action::Size(1) => style.size < MAX_FONT,
+                    _ => true,
+                };
+            let hover = enabled && self.hover == Some(action);
+            let down = hover && self.pressed == Some(action);
+            let active = match action {
+                Action::Tool(t) => editor.tool == t,
+                Action::Width(w) => editor.style.width == w as f32,
+                Action::Bold => style.bold,
+                Action::Italic => style.italic,
+                Action::Underline => style.underline,
+                Action::Align(align) => style.align == align,
+                _ => false,
+            };
+            let bg = if down {
+                0x405164
+            } else if active {
+                ACTIVE
+            } else if hover {
+                HOVER
+            } else {
+                SURFACE
+            };
+            let fg = if !enabled {
+                0x98a7b9
+            } else if active {
+                MINT
+            } else {
+                TEXT
+            };
+            let cx = (r.left + r.right) / 2.0;
+            let cy = (r.top + r.bottom) / 2.0;
+            if let Action::Color(rgb) = action {
+                if active_color == rgb || hover {
+                    c.dot(
+                        cx,
+                        cy,
+                        13.0,
+                        if active_color == rgb { TEXT } else { SUBTLE },
+                    );
+                    c.dot(cx, cy, 11.5, PANEL);
+                }
+                c.dot(cx, cy, 9.5, rgb);
+                if active_color == rgb {
+                    let check = if matches!(rgb, 0xffce43 | 0xffffff) {
+                        INK
+                    } else {
+                        0xffffff
+                    };
+                    c.line((cx - 4.0, cy), (cx - 1.0, cy + 3.0), check, 1.8);
+                    c.line((cx - 2.0, cy + 3.0), (cx + 4.0, cy - 3.0), check, 1.8);
+                }
+                continue;
+            }
+            if action == Action::PickColor {
+                if hover {
+                    c.panel(r, 5.0, bg, 1.0);
+                }
+                c.dot(103.0, cy, 6.5, SUBTLE);
+                c.dot(103.0, cy, 5.5, active_color);
+                c.text(
+                    "직접 선택",
+                    area(113.0, r.top, 57.0, 22.0),
+                    &g.small,
+                    if hover { MINT } else { SUBTLE },
+                );
+                continue;
+            }
+            c.panel(r, 8.0, bg, 1.0);
+            if active {
+                c.border(r, 8.0, MINT, 1.25);
+            }
+            match action {
+                Action::ResetZoom => c.text(
+                    &format!("{:.0}%", editor.view.zoom() * 100.0),
+                    r,
+                    &g.small,
+                    SUBTLE,
+                ),
+                Action::Tool(Tool::Select) => {
+                    corners(c, 34.0, cy, fg);
+                    c.text("영역 선택", area(47.0, r.top, 72.0, 40.0), &g.label, fg);
+                    c.text("S", area(132.0, r.top, 33.0, 40.0), &g.small, fg);
+                }
+                Action::Tool(Tool::Text) => {
+                    c.line((28.0, cy - 6.0), (40.0, cy - 6.0), fg, 2.0);
+                    c.line((34.0, cy - 6.0), (34.0, cy + 7.0), fg, 2.0);
+                    c.text("글자", area(47.0, r.top, 36.0, 34.0), &g.label, fg);
+                    c.text(
+                        "T",
+                        area(132.0, r.top, 33.0, 34.0),
+                        &g.small,
+                        if active { fg } else { SUBTLE },
+                    );
+                }
+                Action::Tool(tool) => {
+                    let name = tool_icon(c, tool, cx, r.top + 17.5, fg);
+                    c.text(name, area(r.left, r.top + 29.0, 75.0, 20.0), &g.label, fg);
+                }
+                Action::Width(w) => c.panel(
+                    area(cx - 13.0, cy - w as f32 / 2.0, 26.0, w as f32),
+                    w as f32 / 2.0,
+                    fg,
+                    1.0,
+                ),
+                Action::Font => {
+                    c.text(&style.font, area(20.0, r.top, 124.0, 32.0), &g.label, fg);
+                    c.line((149.0, cy - 2.0), (154.0, cy + 3.0), SUBTLE, 1.7);
+                    c.line((153.5, cy + 3.0), (159.0, cy - 2.0), SUBTLE, 1.7);
+                }
+                Action::Size(0) => c.text(&format!("{} px", style.size), r, &g.label, fg),
+                Action::Size(change) => {
+                    c.line((cx - 5.0, cy), (cx + 5.0, cy), fg, 1.8);
+                    if change > 0 {
+                        c.line((cx, cy - 5.0), (cx, cy + 5.0), fg, 1.8);
+                    }
+                }
+                Action::Bold => c.text("B", r, &g.heading, fg),
+                Action::Italic => {
+                    for (dx, dy) in [(2.0, -6.0), (-2.0, 6.0)] {
+                        c.line((cx + dx - 4.0, cy + dy), (cx + dx + 4.0, cy + dy), fg, 1.8);
+                    }
+                    c.line((cx + 2.0, cy - 6.0), (cx - 2.0, cy + 6.0), fg, 2.2);
+                }
+                Action::Underline => {
+                    c.text("U", area(r.left, r.top - 2.0, 48.0, 32.0), &g.label, fg);
+                    c.line((cx - 6.0, cy + 7.0), (cx + 6.0, cy + 7.0), fg, 1.3);
+                }
+                Action::Align(align) => {
+                    for (i, width) in [16.0, 11.0, 16.0, 9.0].into_iter().enumerate() {
+                        let x = match align {
+                            TextAlign::Left => cx - 8.0,
+                            TextAlign::Center => cx - width / 2.0,
+                            TextAlign::Right => cx + 8.0 - width,
+                        };
+                        let y = cy - 6.0 + i as f32 * 4.0;
+                        c.line((x, y), (x + width, y), fg, 1.6);
+                    }
+                }
+                Action::FinishText => {
+                    c.panel(r, 8.0, if hover { 0x285653 } else { ACTIVE }, 1.0);
+                    c.text("완료", area(20.0, r.top, 43.0, 34.0), &g.label, MINT);
+                    c.text("Enter", area(65.0, r.top, 42.0, 34.0), &g.small, MINT);
+                }
+                Action::DeleteText => c.text("삭제", r, &g.label, 0xffaaa9),
+                Action::Undo => {
+                    c.line((28.0, cy - 2.0), (34.0, cy - 8.0), fg, 1.8);
+                    c.line((28.0, cy - 3.0), (34.0, cy + 3.0), fg, 1.8);
+                    c.line((28.0, cy - 2.5), (39.0, cy - 2.5), fg, 1.8);
+                    c.line((39.0, cy - 3.0), (43.0, cy + 1.0), fg, 1.8);
+                    c.line((42.5, cy), (42.5, cy + 6.0), fg, 1.8);
+                    c.text("되돌리기", area(48.0, r.top, 64.0, 34.0), &g.label, fg);
+                    c.text("Ctrl+Z", area(117.0, r.top, 48.0, 34.0), &g.small, SUBTLE);
+                }
+                Action::Copy => {
+                    let fill = if !enabled {
+                        0x2c444a
+                    } else if down {
+                        0x4dc4b4
+                    } else if hover {
+                        0x91f5df
+                    } else {
+                        MINT
+                    };
+                    let ink = if enabled { INK } else { 0xb1c8ca };
+                    c.panel(r, 8.0, fill, 1.0);
+                    c.border(area(26.0, cy - 8.5, 11.0, 13.0), 2.0, ink, 1.5);
+                    c.panel(area(30.0, cy - 5.0, 12.0, 14.0), 2.0, fill, 1.0);
+                    c.border(area(30.0, cy - 5.0, 12.0, 14.0), 2.0, ink, 1.5);
+                    c.text(
+                        if retry {
+                            "다시 복사"
+                        } else {
+                            "복사 후 종료"
+                        },
+                        area(45.0, r.top, 83.0, 44.0),
+                        &g.label,
+                        ink,
+                    );
+                    c.text("Enter", area(124.0, r.top, 41.0, 44.0), &g.small, ink);
+                }
+                Action::Close => {
+                    let fg = if hover { 0xff999e } else { TEXT };
+                    c.line((29.0, cy - 5.0), (39.0, cy + 5.0), fg, 1.9);
+                    c.line((39.0, cy - 5.0), (29.0, cy + 5.0), fg, 1.9);
+                    c.text("닫기", area(47.0, r.top, 40.0, 36.0), &g.label, fg);
+                    c.text("Alt+F4", area(114.0, r.top, 51.0, 36.0), &g.small, SUBTLE);
+                }
+                Action::Panel | Action::Color(_) | Action::PickColor => {}
+            }
+        }
+        c.text(
+            "Tab  ·  도구 숨기기",
+            area(10.0, self.height - 35.0, 164.0, 28.0),
+            &g.small,
+            SUBTLE,
+        );
+        c.transform(Matrix3x2::identity());
+    }
+}
+
+fn corners(c: &Canvas, x: f32, y: f32, rgb: u32) {
+    for i in [-1.0, 1.0] {
+        for j in [-1.0, 1.0] {
+            let corner = (x + 7.0 * i, y + 7.0 * j);
+            c.line((x + 2.5 * i, corner.1), (x + 8.0 * i, corner.1), rgb, 1.8);
+            c.line((corner.0, y + 2.5 * j), (corner.0, y + 8.0 * j), rgb, 1.8);
+        }
+    }
+}
+
+fn logo(c: &Canvas) {
+    corners(c, 25.0, 26.0, MINT);
+    c.line((22.0, 29.0), (28.0, 23.0), MINT, 3.0);
+}
+
+fn tool_icon(c: &Canvas, tool: Tool, x: f32, y: f32, fg: u32) -> &'static str {
+    match tool {
+        Tool::Rectangle => {
+            c.border(area(x - 9.0, y - 6.5, 18.0, 13.0), 1.5, fg, 1.8);
+            "사각형"
+        }
+        Tool::Ellipse => {
+            c.border(area(x - 8.0, y - 8.0, 16.0, 16.0), 8.0, fg, 1.8);
+            "타원"
+        }
+        Tool::Arrow => {
+            c.line((x - 7.0, y + 7.0), (x + 7.0, y - 7.0), fg, 2.0);
+            c.line((x - 2.0, y - 7.0), (x + 8.0, y - 7.0), fg, 2.0);
+            c.line((x + 7.0, y - 7.0), (x + 7.0, y + 2.0), fg, 2.0);
+            "화살표"
+        }
+        Tool::Pen => {
+            let p = [
+                (-9.0, 8.0),
+                (-7.0, 2.0),
+                (4.0, -9.0),
+                (9.0, -4.0),
+                (-2.0, 7.0),
+                (-9.0, 8.0),
+            ];
+            for pair in p.windows(2) {
+                c.line(
+                    (x + pair[0].0, y + pair[0].1),
+                    (x + pair[1].0, y + pair[1].1),
+                    fg,
+                    1.8,
+                );
+            }
+            c.line((x + 1.0, y - 6.0), (x + 6.0, y - 1.0), fg, 1.6);
+            "자유선"
+        }
+        Tool::Select => "영역 선택",
+        Tool::Text => "글자",
+    }
+}

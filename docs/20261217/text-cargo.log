@@ -1,0 +1,176 @@
+시작 2026-12-17T21:41:50.7765404+09:00 cargo fmt --all -- --check
+종료 2026-12-17T21:41:51.4414590+09:00 코드 0
+시작 2026-12-17T21:41:51.4473136+09:00 cargo clippy --locked --all-targets -- -D warnings
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\debug\incremental\build_script_build-26vcpaj1x0rxi\s-hp5wjbjxn3-11fb5qh-working`
+
+warning: `picagil` (build script) generated 1 warning
+    Checking picagil v0.2.0 (E:\01_Project\picagil)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-23z7rzn8y1mw0\s-hp5xapplx0-12x78kl-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-0rf4b14y8iinq\s-hp5xapplx0-1z0ckqp-working`
+
+warning: `picagil` (lib test) generated 1 warning
+warning: `picagil` (lib) generated 1 warning
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-1z8qpnxneq6bu\s-hp5xari7hs-10cx7hs-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-3tnjip119fb10\s-hp5xarh5q1-1wn6tyi-working`
+
+warning: `picagil` (bin "picagil") generated 1 warning
+warning: `picagil` (bin "picagil" test) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.85s
+종료 2026-12-17T21:41:59.5866913+09:00 코드 0
+시작 2026-12-17T21:41:59.5872123+09:00 cargo test --locked
+    Blocking waiting for file lock on artifact directory
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-2jjtudwzqlswx\s-hp5x7nvuna-18yx000-working`
+
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-2h863etzpsu6m\s-hp5x6ih0da-18h4qiq-working`
+
+warning: `picagil` (lib) generated 1 warning
+warning: `picagil` (lib test) generated 1 warning
+   Compiling picagil v0.2.0 (E:\01_Project\picagil)
+warning: hard linking files in the incremental compilation cache failed. copying files instead. consider moving the cache directory to a file system which supports hard linking in session dir `\\?\E:\01_Project\picagil\target\x86_64-pc-windows-msvc\debug\incremental\picagil-1ktdqbwgrkoa3\s-hp5xausaz8-03admby-working`
+
+warning: `picagil` (bin "picagil" test) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.59s
+     Running unittests src\lib.rs (target\x86_64-pc-windows-msvc\debug\deps\picagil-c7a150ee0fb0976d.exe)
+
+running 35 tests
+test capture::tests::invalid_or_overflowing_monitor_size_is_rejected ... ok
+test capture::tests::one_monitor_failure_discards_all_partial_results ... ok
+test capture::tests::duplicate_monitor_rectangles_are_captured_once ... ok
+test clipboard::tests::dib_is_24_bit_bottom_up_with_zero_padding ... ok
+test clipboard::tests::busy_can_retry_same_memory_without_emptying_clipboard ... ok
+test clipboard::tests::close_failure_is_error_but_successful_write_has_transferred_ownership ... ok
+test clipboard::tests::empty_failure_still_closes_and_does_not_transfer ... ok
+test clipboard::tests::invalid_dimensions_and_pixel_lengths_are_rejected ... ok
+test capture::tests::synthetic_memory_dc_captures_offset_region_in_top_down_order ... ok
+test clipboard::tests::invalid_owner_is_rejected_before_opening ... ok
+test clipboard::tests::prepared_dib_uses_unlocked_moveable_memory ... ok
+test clipboard::tests::write_failure_closes_clipboard_and_retains_memory_for_retry ... ok
+test editor::tests::clicks_never_commit_marks_or_selection ... ok
+test editor::tests::esc_restores_previous_selection_then_marking_tool_then_exits ... ok
+test editor::tests::draft_snapshots_tool_style_and_pen_skips_consecutive_duplicates ... ok
+test editor::tests::four_tools_snapshot_styles_and_undo_only_completed_mark ... ok
+test editor::tests::ignored_wheel_and_drag_and_ui_clear_partial_rotation ... ok
+test editor::tests::invalid_replacement_clears_selection_and_switching_tools_clears_it ... ok
+test editor::tests::mixed_annotation_history_restores_edited_and_deleted_text_at_its_index ... ok
+test editor::tests::pan_blocks_conflicting_input_and_esc_restores_offset_without_losing_state ... ok
+test editor::tests::pan_clamps_nonzero_positive_desktop_origin ... ok
+test editor::tests::pan_preserves_negative_starting_offset_after_pointer_anchored_zoom_out ... ok
+test editor::tests::pan_preserves_positive_starting_offset_after_pointer_anchored_zoom_out ... ok
+test editor::tests::pan_uses_screen_displacement_and_clamps_both_negative_axes ... ok
+test editor::tests::reset_is_ignored_during_drag_and_never_applied_later ... ok
+test editor::tests::reverse_negative_selection_and_last_row_column_are_inclusive ... ok
+test editor::tests::repeated_wheel_round_trips_preserve_negative_and_both_axis_boundaries ... ok
+test editor::tests::selection_clips_to_desktop_and_rejects_monitor_gaps ... ok
+test editor::tests::source_normalization_preserves_real_fractions_and_view_translation ... ok
+test editor::tests::text_defaults_newlines_and_ignored_changes_preserve_history ... ok
+test editor::tests::text_hit_testing_uses_topmost_box_and_source_coordinates ... ok
+test editor::tests::wheel_accumulates_and_keeps_pointer_source_fixed ... ok
+test editor::tests::wheel_limits_discard_excess_and_outward_fractional_input ... ok
+test editor::tests::wheel_round_trip_preserves_selection_columns_and_left_edge_marks ... ok
+test editor::tests::zoomed_marks_and_selection_stay_in_source_pixels ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\x86_64-pc-windows-msvc\debug\deps\picagil-8c53a481adb4a410.exe)
+
+running 13 tests
+test dialogs::tests::font_and_color_conversions_are_in_source_pixels ... ok
+test text_box::tests::click_and_reverse_creation_stay_on_the_image ... ok
+test text_box::tests::small_box_handles_leave_room_to_edit_even_at_minimum_zoom ... ok
+test text_box::tests::all_eight_handles_match_zoomed_screen_positions_and_resize_the_correct_edges ... ok
+test render::tests::right_menu_scales_and_top_center_stays_available_for_drawing ... ok
+test render::tests::crop_preserves_negative_origins_and_black_gaps ... ok
+test render::tests::clipboard_error_does_not_cover_toolbar_or_close_button ... ok
+test render::tests::directwrite_wraps_korean_and_maps_utf16_caret_and_alignment ... ok
+test render::tests::wic_output_is_pixel_identical_when_drawing_zoomed_and_selecting_backwards ... ok
+test render::tests::text_copy_excludes_edit_ui_and_matches_after_pan_zoom_and_reverse_selection ... ok
+test render::tests::text_draft_replaces_existing_preview_without_duplicate_glyphs ... ok
+test render::tests::preview_shows_toolbar_but_copy_contains_original_pixels_under_it ... ok
+test overlay::tests::native_window_input_and_shutdown_on_an_inactive_desktop ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.92s
+
+   Doc-tests picagil
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+종료 2026-12-17T21:42:25.2817990+09:00 코드 0
+시작 2026-12-17T21:42:25.2823230+09:00 cargo test --locked --release --jobs 1
+   Compiling picagil v0.2.0 (E:\01_Project\picagil)
+    Finished `release` profile [optimized] target(s) in 38.22s
+     Running unittests src\lib.rs (target\x86_64-pc-windows-msvc\release\deps\picagil-de60ecb4fb70e9d7.exe)
+
+running 35 tests
+test capture::tests::duplicate_monitor_rectangles_are_captured_once ... ok
+test capture::tests::one_monitor_failure_discards_all_partial_results ... ok
+test capture::tests::invalid_or_overflowing_monitor_size_is_rejected ... ok
+test clipboard::tests::busy_can_retry_same_memory_without_emptying_clipboard ... ok
+test clipboard::tests::close_failure_is_error_but_successful_write_has_transferred_ownership ... ok
+test clipboard::tests::dib_is_24_bit_bottom_up_with_zero_padding ... ok
+test clipboard::tests::empty_failure_still_closes_and_does_not_transfer ... ok
+test clipboard::tests::invalid_dimensions_and_pixel_lengths_are_rejected ... ok
+test clipboard::tests::invalid_owner_is_rejected_before_opening ... ok
+test capture::tests::synthetic_memory_dc_captures_offset_region_in_top_down_order ... ok
+test clipboard::tests::prepared_dib_uses_unlocked_moveable_memory ... ok
+test clipboard::tests::write_failure_closes_clipboard_and_retains_memory_for_retry ... ok
+test editor::tests::clicks_never_commit_marks_or_selection ... ok
+test editor::tests::draft_snapshots_tool_style_and_pen_skips_consecutive_duplicates ... ok
+test editor::tests::esc_restores_previous_selection_then_marking_tool_then_exits ... ok
+test editor::tests::four_tools_snapshot_styles_and_undo_only_completed_mark ... ok
+test editor::tests::ignored_wheel_and_drag_and_ui_clear_partial_rotation ... ok
+test editor::tests::invalid_replacement_clears_selection_and_switching_tools_clears_it ... ok
+test editor::tests::pan_blocks_conflicting_input_and_esc_restores_offset_without_losing_state ... ok
+test editor::tests::mixed_annotation_history_restores_edited_and_deleted_text_at_its_index ... ok
+test editor::tests::pan_clamps_nonzero_positive_desktop_origin ... ok
+test editor::tests::pan_preserves_negative_starting_offset_after_pointer_anchored_zoom_out ... ok
+test editor::tests::pan_preserves_positive_starting_offset_after_pointer_anchored_zoom_out ... ok
+test editor::tests::pan_uses_screen_displacement_and_clamps_both_negative_axes ... ok
+test editor::tests::repeated_wheel_round_trips_preserve_negative_and_both_axis_boundaries ... ok
+test editor::tests::reset_is_ignored_during_drag_and_never_applied_later ... ok
+test editor::tests::reverse_negative_selection_and_last_row_column_are_inclusive ... ok
+test editor::tests::selection_clips_to_desktop_and_rejects_monitor_gaps ... ok
+test editor::tests::source_normalization_preserves_real_fractions_and_view_translation ... ok
+test editor::tests::text_defaults_newlines_and_ignored_changes_preserve_history ... ok
+test editor::tests::text_hit_testing_uses_topmost_box_and_source_coordinates ... ok
+test editor::tests::wheel_accumulates_and_keeps_pointer_source_fixed ... ok
+test editor::tests::wheel_limits_discard_excess_and_outward_fractional_input ... ok
+test editor::tests::wheel_round_trip_preserves_selection_columns_and_left_edge_marks ... ok
+test editor::tests::zoomed_marks_and_selection_stay_in_source_pixels ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\x86_64-pc-windows-msvc\release\deps\picagil-3863f209d4eb74ce.exe)
+
+running 13 tests
+test dialogs::tests::font_and_color_conversions_are_in_source_pixels ... ok
+test render::tests::clipboard_error_does_not_cover_toolbar_or_close_button ... ok
+test render::tests::right_menu_scales_and_top_center_stays_available_for_drawing ... ok
+test text_box::tests::all_eight_handles_match_zoomed_screen_positions_and_resize_the_correct_edges ... ok
+test text_box::tests::click_and_reverse_creation_stay_on_the_image ... ok
+test text_box::tests::small_box_handles_leave_room_to_edit_even_at_minimum_zoom ... ok
+test render::tests::crop_preserves_negative_origins_and_black_gaps ... ok
+test render::tests::directwrite_wraps_korean_and_maps_utf16_caret_and_alignment ... ok
+test render::tests::text_draft_replaces_existing_preview_without_duplicate_glyphs ... ok
+test render::tests::wic_output_is_pixel_identical_when_drawing_zoomed_and_selecting_backwards ... ok
+test render::tests::text_copy_excludes_edit_ui_and_matches_after_pan_zoom_and_reverse_selection ... ok
+test render::tests::preview_shows_toolbar_but_copy_contains_original_pixels_under_it ... ok
+test overlay::tests::native_window_input_and_shutdown_on_an_inactive_desktop ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 11.98s
+
+   Doc-tests picagil
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+종료 2026-12-17T21:43:16.2927317+09:00 코드 0
+시작 2026-12-17T21:43:16.2927317+09:00 cargo build --release --locked --jobs 1
+   Compiling picagil v0.2.0 (E:\01_Project\picagil)
+    Finished `release` profile [optimized] target(s) in 11.91s
+종료 2026-12-17T21:43:28.3107112+09:00 코드 0
+959E2F413028DD8C4AB0E02226D9711A87E169C50FB655E901ED119683546C16

@@ -1,0 +1,354 @@
+use super::*;
+use crate::toolbar::{Action, Toolbar};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+
+struct Apartment;
+impl Apartment {
+    fn new() -> Self {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() };
+        Self
+    }
+}
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+fn solid(bounds: Rect, color: [u8; 4]) -> Tile {
+    Tile {
+        bounds,
+        pixels: color.repeat((bounds.width() * bounds.height()) as usize),
+    }
+}
+
+fn at(image: &Image, x: u32, y: u32) -> &[u8] {
+    let i = ((y * image.width + x) * 4) as usize;
+    &image.pixels[i..i + 4]
+}
+
+#[test]
+fn crop_preserves_negative_origins_and_black_gaps() {
+    let left = solid(Rect::new(-192, 120, 0, 500), [2, 4, 6, 0]);
+    let right = solid(Rect::new(0, 290, 320, 520), [9, 8, 7, 0]);
+    let image = crop(&[left, right], Rect::new(-160, 240, 240, 480)).unwrap();
+    assert_eq!((image.width, image.height), (400, 240));
+    assert_eq!(at(&image, 0, 0), [2, 4, 6, 255]);
+    assert_eq!(at(&image, 159, 80), [2, 4, 6, 255]);
+    assert_eq!(at(&image, 160, 49), [0, 0, 0, 255]);
+    assert_eq!(at(&image, 160, 50), [9, 8, 7, 255]);
+    assert_eq!(at(&image, 399, 239), [9, 8, 7, 255]);
+}
+
+#[test]
+fn wic_output_is_pixel_identical_when_drawing_zoomed_and_selecting_backwards() {
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(0, 0, 900, 600);
+    let mut tile = solid(bounds, [252, 251, 250, 0]);
+    for (x, y, color) in [(100, 60, 1), (400, 60, 2), (100, 236, 3), (400, 236, 4)] {
+        tile.pixels[(y * 900 + x) * 4] = color;
+    }
+    let tiles = [tile];
+    let frame = |zoomed| {
+        let mut editor = Editor::new(vec![bounds]);
+        let start = Point::new(100.0, 60.0);
+        if zoomed {
+            editor.wheel(start, 360);
+        }
+        for (tool, a, b) in [
+            (Tool::Rectangle, (130, 90), (230, 190)),
+            (Tool::Ellipse, (240, 120), (300, 160)),
+            (Tool::Arrow, (380, 190), (330, 110)),
+            (Tool::Pen, (90, 210), (410, 210)),
+        ] {
+            editor.set_tool(tool);
+            let screen = |(x, y): (i32, i32)| {
+                let scale = if zoomed { 2.0 } else { 1.0 };
+                Point::new(
+                    100.0 + (x - 100) as f64 * scale,
+                    60.0 + (y - 60) as f64 * scale,
+                )
+            };
+            assert!(editor.begin(screen(a)));
+            editor.finish(screen(b));
+        }
+        editor.set_tool(Tool::Select);
+        if zoomed {
+            assert!(editor.begin(Point::new(700.0, 412.0)));
+            editor.finish(start);
+            editor.wheel(start, 240);
+            assert_eq!(editor.view.zoom(), 4.0);
+        } else {
+            assert!(editor.begin(start));
+            editor.finish(Point::new(400.0, 236.0));
+        }
+        g.compose(&tiles, &editor.marks, editor.copy_rect().unwrap())
+            .unwrap()
+    };
+    let normal = frame(false);
+    let zoomed = frame(true);
+    assert_eq!((normal.width, normal.height), (301, 177));
+    assert_eq!((zoomed.width, zoomed.height), (301, 177));
+    assert!(normal.pixels == zoomed.pixels);
+    for (x, y, blue) in [(0, 0, 1), (300, 0, 2), (0, 176, 3), (300, 176, 4)] {
+        assert_eq!(at(&normal, x, y), [blue, 251, 250, 255]);
+    }
+    for (x, y) in [(30, 50), (170, 60), (235, 58), (0, 150), (300, 150)] {
+        assert_eq!(at(&normal, x, y), [0x46, 0x3f, 0xf4, 255], "{x}, {y}");
+    }
+    let thickness = (20..40).filter(|&x| at(&normal, x, 50)[1] < 100).count();
+    assert_eq!(thickness, 4);
+}
+
+#[test]
+fn right_menu_scales_and_top_center_stays_available_for_drawing() {
+    for (bounds, dpi) in [
+        (Rect::new(0, 0, 1920, 1080), 1.0),
+        (Rect::new(-1920, -200, 0, 880), 1.5),
+        (Rect::new(0, 0, 1024, 600), 2.0),
+    ] {
+        let mut toolbar = Toolbar::new(bounds, dpi);
+        let top = Point::new((bounds.left + bounds.width() / 2) as f64, bounds.top as f64);
+        for i in 0..84 {
+            assert_eq!(toolbar.hit(Point::new(top.x, top.y + i as f64)), None);
+        }
+        let mut close = None;
+        let mut copy = None;
+        for y in bounds.top..bounds.bottom {
+            let p = Point::new((bounds.right - 114) as f64, y as f64);
+            match toolbar.hit(p) {
+                Some(Action::Close) => close = Some(p),
+                Some(Action::Copy) => copy = Some(p),
+                _ => {}
+            }
+        }
+        assert!(close.unwrap().y > copy.unwrap().y);
+        toolbar.visible = false;
+        assert_eq!(toolbar.hit(close.unwrap()), None);
+    }
+}
+
+#[test]
+fn clipboard_error_does_not_cover_toolbar_or_close_button() {
+    for (bounds, dpi) in [
+        (Rect::new(0, 0, 1024, 600), 2.0),
+        (Rect::new(-1280, -180, 0, 540), 1.5),
+        (Rect::new(0, 0, 1920, 1080), 1.0),
+        (Rect::new(0, 0, 1080, 1920), 2.0),
+    ] {
+        let toolbar = Toolbar::new(bounds, dpi);
+        let (scale, r) = toolbar.notice_layout(bounds);
+        assert!(r.left >= 0.0 && r.top >= 0.0 && r.right > r.left && r.bottom > r.top);
+        assert!(r.right * scale <= bounds.width() as f32);
+        assert!(r.bottom * scale <= bounds.height() as f32);
+        for y in (r.top * scale) as i32..(r.bottom * scale).ceil() as i32 {
+            for x in (r.left * scale) as i32..(r.right * scale).ceil() as i32 {
+                let p = Point::new((bounds.left + x) as f64, (bounds.top + y) as f64);
+                assert_eq!(toolbar.hit(p), None, "{bounds:?} {p:?}");
+            }
+        }
+    }
+}
+
+fn offscreen(g: &Graphics, bounds: Rect, draw: impl FnOnce(Preview)) -> Image {
+    let (width, height) = (bounds.width() as u32, bounds.height() as u32);
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+        let bitmap = wic
+            .CreateBitmap(
+                width,
+                height,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapCacheOnLoad,
+            )
+            .unwrap();
+        let target = g
+            .factory
+            .CreateWicBitmapRenderTarget(
+                &bitmap,
+                &D2D1_RENDER_TARGET_PROPERTIES {
+                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                    pixelFormat: pixel_format(D2D1_ALPHA_MODE_PREMULTIPLIED),
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        draw(Preview {
+            canvas: Canvas::new(target).unwrap(),
+            cache: vec![],
+            bounds,
+        });
+        bitmap
+            .CopyPixels(std::ptr::null(), width * 4, &mut pixels)
+            .unwrap();
+    }
+    Image {
+        width,
+        height,
+        pixels,
+    }
+}
+
+#[test]
+fn preview_shows_toolbar_but_copy_contains_original_pixels_under_it() {
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let tiles = [solid(bounds, [255, 253, 252, 0])];
+    let toolbar = Toolbar::new(bounds, 1.25);
+    let mut editor = Editor::new(vec![bounds]);
+    assert!(editor.begin(Point::new(300.0, 200.0)));
+    editor.finish(Point::new(500.0, 400.0));
+    editor.set_tool(Tool::Select);
+    assert!(editor.begin(Point::new(0.0, 0.0)));
+    editor.finish(Point::new(1279.0, 799.0));
+    let preview = offscreen(&g, bounds, |mut surface| {
+        surface
+            .paint(&g, &tiles, &editor, None, 1.25, |c| {
+                toolbar.paint(c, &g, &editor, bounds, false, &Default::default());
+            })
+            .unwrap();
+    });
+    let image = g
+        .compose(&tiles, &editor.marks, editor.copy_rect().unwrap())
+        .unwrap();
+    assert_eq!(toolbar.hit(Point::new(1145.0, 603.0)), Some(Action::Copy));
+    assert_ne!(at(&preview, 1145, 603), at(&image, 1145, 603));
+    assert_eq!(at(&image, 1145, 603), [255, 253, 252, 255]);
+    assert_eq!(at(&image, 0, 0), [255, 253, 252, 255]);
+    assert_eq!(at(&preview, 300, 250), at(&image, 300, 250));
+    assert_eq!(at(&image, 300, 250), [70, 63, 244, 255]);
+}
+
+fn sample_text(bounds: Rect, text: &str) -> picagil::model::TextBox {
+    picagil::model::TextBox {
+        bounds,
+        text: text.to_owned(),
+        style: Default::default(),
+    }
+}
+
+#[test]
+fn directwrite_wraps_korean_and_maps_utf16_caret_and_alignment() {
+    use picagil::model::TextAlign;
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let mut item = sample_text(Rect::new(60, 50, 450, 205), "");
+    let (empty, height) = g.layout(&item).unwrap().caret(0).unwrap();
+    assert_eq!(empty, Point::new(66., 56.));
+    assert!(height > 0.0);
+    item.text = "첫 줄\r\n다음 줄".into();
+    let second = "첫 줄\r\n".encode_utf16().count() as u32;
+    let layout = g.layout(&item).unwrap();
+    let (pos, line) = layout.caret(second).unwrap();
+    assert!(pos.y >= empty.y + height as f64 - 1.0);
+    assert_eq!(
+        layout
+            .index_at(Point::new(pos.x + 0.1, pos.y + line as f64 / 2.), 0.)
+            .unwrap(),
+        second
+    );
+    let wide = layout.height().unwrap();
+    item.bounds.right = 111;
+    assert!(g.layout(&item).unwrap().height().unwrap() > wide);
+    item.bounds.right = 450;
+    item.text = "가나".into();
+    item.style.align = TextAlign::Center;
+    let center = g.layout(&item).unwrap().caret(0).unwrap().0;
+    item.style.align = TextAlign::Right;
+    let end = g.layout(&item).unwrap().caret(0).unwrap().0;
+    assert!(empty.x < center.x && center.x < end.x);
+    item.style.size = 42;
+    assert!(g.layout(&item).unwrap().height().unwrap() > height as i32 + 12);
+}
+
+#[test]
+fn text_copy_excludes_edit_ui_and_matches_after_pan_zoom_and_reverse_selection() {
+    use picagil::model::TextAlign;
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let background = [255, 255, 255, 0];
+    let tiles = [solid(bounds, background)];
+    let mut editor = Editor::new(vec![bounds]);
+    let mut first = sample_text(Rect::new(90, 80, 362, 174), "도움말\r\n위치 확인");
+    first.style.bold = true;
+    first.style.color = 0xd41622;
+    let mut second = sample_text(Rect::new(103, 178, 390, 220), "다음 상자");
+    second.style.italic = true;
+    second.style.underline = true;
+    second.style.color = 0x1347e1;
+    second.style.align = TextAlign::Right;
+    editor.set_text(None, first.clone());
+    editor.set_text(None, second);
+    let mut draft = Draft::new(Some(0), first);
+    draft.selection = (0, 3);
+    let active = offscreen(&g, bounds, |mut preview| {
+        preview
+            .paint(&g, &tiles, &editor, Some(&draft), 1.0, |_| {})
+            .unwrap();
+    });
+    let roi = Rect::new(100, 60, 401, 237);
+    let expected = g.compose(&tiles, &editor.marks, roi).unwrap();
+    assert_ne!(at(&active, 362, 80), at(&expected, 262, 20));
+    assert_eq!(at(&expected, 262, 20), [255; 4]);
+    assert!(
+        expected
+            .pixels
+            .chunks_exact(4)
+            .any(|p| p[2] > 180 && p[0] < 90 && p[1] < 90)
+    );
+    assert!(
+        expected
+            .pixels
+            .chunks_exact(4)
+            .any(|p| p[0] > 190 && p[2] < 85)
+    );
+    let origin = Point::new(100., 60.);
+    editor.wheel(origin, 360);
+    assert!(editor.begin_pan(Point::new(500., 235.)));
+    editor.pan_to(Point::new(475., 225.));
+    editor.end_pan();
+    editor.set_tool(Tool::Select);
+    assert!(editor.begin(Point::new(675., 402.)));
+    editor.finish(Point::new(75., 50.));
+    assert_eq!(editor.copy_rect(), Some(roi));
+    let output = g
+        .compose(&tiles, &editor.marks, editor.copy_rect().unwrap())
+        .unwrap();
+    assert_eq!((output.width, output.height), (301, 177));
+    assert!(output.pixels == expected.pixels);
+}
+
+#[test]
+fn text_draft_replaces_existing_preview_without_duplicate_glyphs() {
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(0, 0, 700, 420);
+    let tiles = [solid(bounds, [255, 255, 255, 0])];
+    let mut editor = Editor::new(vec![bounds]);
+    let mut initial = sample_text(Rect::new(100, 70, 400, 170), "이전 내용");
+    editor.set_text(None, initial.clone());
+    initial.text.clear();
+    let mut draft = Draft::new(Some(0), initial);
+    draft.caret_on = false;
+    let active = offscreen(&g, bounds, |mut preview| {
+        preview
+            .paint(&g, &tiles, &editor, Some(&draft), 1.0, |_| {})
+            .unwrap();
+    });
+    for y in 76..158 {
+        for x in 106..390 {
+            assert_eq!(at(&active, x, y), [255; 4]);
+        }
+    }
+    let original = g
+        .compose(&tiles, &editor.marks, Rect::new(106, 76, 390, 158))
+        .unwrap();
+    assert!(original.pixels.iter().any(|&p| p < 230));
+}

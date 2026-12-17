@@ -1,0 +1,8 @@
+2026-12-17T21:21:48.675137+09:00
+probe SHA256 3a231290f5137b68ae4150cb2869776a434759c152f8c6404cad61b81cbd5611
+Chrome 158.0.8127.109
+DPR=1 input=1280x800 px | 100% = 200% + pan(-25,-10) + reverse + 400% | CF_DIB=160048 B | 301x177 | BGR24 padding OK | corners, shapes and both texts OK | synthetic paste=pass | requests=0
+DPR=1.25 input=1600x1000 px | 100% = 200% + pan(-25,-10) + reverse + 400% | CF_DIB=160048 B | 301x177 | BGR24 padding OK | corners, shapes and both texts OK | synthetic paste=pass | requests=0
+DPR=1.5 input=1920x1200 px | 100% = 200% + pan(-25,-10) + reverse + 400% | CF_DIB=160048 B | 301x177 | BGR24 padding OK | corners, shapes and both texts OK | synthetic paste=pass | requests=0
+DPR=2 input=2560x1600 px | 100% = 200% + pan(-25,-10) + reverse + 400% | CF_DIB=160048 B | 301x177 | BGR24 padding OK | corners, shapes and both texts OK | synthetic paste=pass | requests=0
+2026-12-17T21:21:53.433731+09:00

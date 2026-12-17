@@ -24,6 +24,7 @@ const INK: u32 = 0x0d2524;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Panel,
+    MoveToolbar,
     ResetZoom,
     Tool(Tool),
     Color(u32),
@@ -38,6 +39,7 @@ pub enum Action {
     DeleteText,
     Width(u8),
     Undo,
+    Redo,
     Copy,
     Close,
 }
@@ -47,22 +49,37 @@ impl Action {
         match self {
             Self::Panel => false,
             Self::Undo => editor.can_undo(),
+            Self::Redo => editor.can_redo(),
             Self::Copy => editor.copy_rect().is_some(),
             _ => true,
         }
     }
 }
 
+struct MoveState {
+    bounds: Rect,
+    dpi: f32,
+    origin: Point,
+    scale: f32,
+    moved: bool,
+    grab: Point,
+}
+
 pub struct Toolbar {
     origin: Point,
     scale: f32,
+    dpi: f32,
     height: f32,
     text_mode: bool,
     editing: bool,
+    moved: bool,
+    move_state: Option<MoveState>,
     buttons: Vec<(Action, BoxF)>,
+    pub bounds: Rect,
     pub visible: bool,
     pub hover: Option<Action>,
     pub pressed: Option<Action>,
+    pub edit_history: (bool, bool),
 }
 
 impl Toolbar {
@@ -73,17 +90,95 @@ impl Toolbar {
     pub fn update(&mut self, bounds: Rect, dpi: f32, text_mode: bool, editing: bool) {
         if (self.text_mode, self.editing) != (text_mode, editing) {
             let visible = self.visible;
+            let origin = self.origin;
+            let moved = self.moved;
+            let move_state = self.move_state.take();
             *self = Self::layout(bounds, dpi, text_mode, editing);
             self.visible = visible;
+            self.moved = moved;
+            self.move_state = move_state;
+            if moved {
+                self.origin = self.clamp_origin(origin);
+            }
+        }
+    }
+
+    pub fn begin_move(&mut self, p: Point) {
+        if self.move_state.is_some() {
+            return;
+        }
+        self.move_state = Some(MoveState {
+            bounds: self.bounds,
+            dpi: self.dpi,
+            origin: self.origin,
+            scale: self.scale,
+            moved: self.moved,
+            grab: Point::new(
+                (p.x - self.origin.x) / self.scale as f64,
+                (p.y - self.origin.y) / self.scale as f64,
+            ),
+        });
+    }
+
+    pub fn move_to(&mut self, p: Point, bounds: Rect, dpi: f32) {
+        let Some(state) = &self.move_state else {
+            return;
+        };
+        let grab = state.grab;
+        self.bounds = bounds;
+        self.dpi = dpi;
+        self.scale = Self::fit_scale(bounds, dpi, self.height);
+        self.origin = self.clamp_origin(Point::new(
+            p.x - grab.x * self.scale as f64,
+            p.y - grab.y * self.scale as f64,
+        ));
+        self.moved = true;
+    }
+
+    pub fn end_move(&mut self) {
+        self.move_state = None;
+    }
+
+    pub fn cancel_move(&mut self) {
+        if let Some(state) = self.move_state.take() {
+            self.bounds = state.bounds;
+            self.dpi = state.dpi;
+            self.origin = state.origin;
+            self.scale = state.scale;
+            self.moved = state.moved;
+        }
+    }
+
+    fn fit_scale(bounds: Rect, dpi: f32, height: f32) -> f32 {
+        dpi.min(bounds.height() as f32 / (height + 24.0))
+            .min(bounds.width() as f32 / (WIDTH + 32.0))
+    }
+
+    fn clamp_origin(&self, origin: Point) -> Point {
+        Point::new(
+            origin.x.clamp(
+                self.bounds.left as f64,
+                self.bounds.right as f64 - WIDTH as f64 * self.scale as f64,
+            ),
+            origin.y.clamp(
+                self.bounds.top as f64,
+                self.bounds.bottom as f64 - self.height as f64 * self.scale as f64,
+            ),
+        )
+    }
+
+    pub fn enabled(&self, action: Action, editor: &Editor) -> bool {
+        match action {
+            Action::Undo if self.editing => self.edit_history.0,
+            Action::Redo if self.editing => self.edit_history.1,
+            _ => action.enabled(editor),
         }
     }
 
     fn layout(bounds: Rect, dpi: f32, text_mode: bool, editing: bool) -> Self {
         let extra = if text_mode { TEXT_EXTRA } else { 0.0 };
         let height = HEIGHT + extra;
-        let scale = dpi
-            .min(bounds.height() as f32 / (height + 24.0))
-            .min(bounds.width() as f32 / (WIDTH + 32.0));
+        let scale = Self::fit_scale(bounds, dpi, height);
         let origin = Point::new(
             (bounds.right as f64 - (WIDTH + 16.0) as f64 * scale as f64).round(),
             (bounds.top as f64 + (bounds.height() as f64 - height as f64 * scale as f64) / 2.0)
@@ -150,46 +245,60 @@ impl Toolbar {
                 ));
             }
         }
-        if editing {
-            buttons.push((Action::FinishText, area(14.0, 344.0 + extra, 102.0, 34.0)));
-            buttons.push((Action::DeleteText, area(122.0, 344.0 + extra, 48.0, 34.0)));
-        } else {
-            buttons.push((Action::Undo, area(14.0, 344.0 + extra, 156.0, 34.0)));
-        }
         buttons.extend([
+            (Action::Undo, area(14.0, 344.0 + extra, 75.0, 34.0)),
+            (Action::Redo, area(95.0, 344.0 + extra, 75.0, 34.0)),
             (
                 Action::Tool(Tool::Select),
                 area(14.0, 385.0 + extra, 156.0, 40.0),
             ),
-            (Action::Copy, area(14.0, 433.0 + extra, 156.0, 44.0)),
-            (Action::Close, area(14.0, 485.0 + extra, 156.0, 36.0)),
         ]);
+        if editing {
+            buttons.push((Action::FinishText, area(14.0, 433.0 + extra, 102.0, 34.0)));
+            buttons.push((Action::DeleteText, area(122.0, 433.0 + extra, 48.0, 34.0)));
+        } else {
+            buttons.push((Action::Copy, area(14.0, 433.0 + extra, 156.0, 44.0)));
+        }
+        buttons.push((Action::Close, area(14.0, 485.0 + extra, 156.0, 36.0)));
         Self {
             origin,
             scale,
+            dpi,
             height,
             text_mode,
             editing,
+            moved: false,
+            move_state: None,
             buttons,
+            bounds,
             visible: true,
             hover: None,
             pressed: None,
+            edit_history: (false, false),
         }
     }
 
     pub fn notice_layout(&self, bounds: Rect) -> (f32, BoxF) {
-        // 메뉴 아래 공간이 좁으면 왼쪽에만 표시해 누를 수 있는 버튼을 가리지 않는다.
+        // 메뉴 아래 공간이 좁으면 좌우 중 넓은 쪽에 표시해 버튼을 가리지 않는다.
         let below = (bounds.bottom as f64 - self.origin.y) as f32 - self.height * self.scale;
-        let available = if self.visible && below < 72.0 * self.scale {
-            (self.origin.x - bounds.left as f64) as f32
+        let (offset, available) = if self.visible && below < 72.0 * self.scale {
+            let left = (self.origin.x - bounds.left as f64).max(0.0) as f32;
+            let menu_right = self.origin.x + WIDTH as f64 * self.scale as f64;
+            let right = (bounds.right as f64 - menu_right).max(0.0) as f32;
+            if right > left {
+                ((menu_right - bounds.left as f64) as f32, right)
+            } else {
+                (0.0, left)
+            }
         } else {
-            bounds.width() as f32
+            (0.0, bounds.width() as f32)
         };
-        let scale = self.scale.min(available / 440.0);
+        let available = available.max(f32::EPSILON);
+        let scale = self.scale.min(available / 440.0).max(f32::MIN_POSITIVE);
         let w = available / scale;
         let width = (w - 24.0).min(580.0);
         let r = area(
-            (w - width) / 2.0,
+            offset / scale + (w - width) / 2.0,
             bounds.height() as f32 / scale - 60.0,
             width,
             42.0,
@@ -205,6 +314,18 @@ impl Toolbar {
         let y = ((screen.y - self.origin.y) / self.scale as f64) as f32;
         if !(0.0..WIDTH).contains(&x) || !(0.0..self.height).contains(&y) {
             return None;
+        }
+        if y < 51.0 {
+            return Some(
+                if self.buttons.iter().any(|(action, r)| {
+                    *action == Action::ResetZoom
+                        && x >= r.left && x < r.right && y >= r.top && y < r.bottom
+                }) {
+                    Action::ResetZoom
+                } else {
+                    Action::MoveToolbar
+                },
+            );
         }
         Some(
             self.buttons
@@ -252,6 +373,16 @@ impl Toolbar {
         c.border(panel, 18.0, 0x414c5e, 1.0);
         logo(c);
         c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
+        let grip_color = if self.hover == Some(Action::MoveToolbar) {
+            MINT
+        } else {
+            SUBTLE
+        };
+        for x in [104.0, 109.0] {
+            for y in [21.0, 26.0, 31.0] {
+                c.dot(x, y, 1.2, grip_color);
+            }
+        }
         c.fill(area(14.0, 51.0, 156.0, 1.0), 0x303948, 1.0);
         let active_color = if self.text_mode {
             style.color
@@ -277,7 +408,7 @@ impl Toolbar {
             );
         }
         for &(action, r) in &self.buttons {
-            let enabled = action.enabled(editor)
+            let enabled = self.enabled(action, editor)
                 && match action {
                     Action::Size(-1) => style.size > MIN_FONT,
                     Action::Size(1) => style.size < MAX_FONT,
@@ -425,14 +556,40 @@ impl Toolbar {
                     c.text("Enter", area(65.0, r.top, 42.0, 34.0), &g.small, MINT);
                 }
                 Action::DeleteText => c.text("삭제", r, &g.label, 0xffaaa9),
-                Action::Undo => {
-                    c.line((28.0, cy - 2.0), (34.0, cy - 8.0), fg, 1.8);
-                    c.line((28.0, cy - 3.0), (34.0, cy + 3.0), fg, 1.8);
-                    c.line((28.0, cy - 2.5), (39.0, cy - 2.5), fg, 1.8);
-                    c.line((39.0, cy - 3.0), (43.0, cy + 1.0), fg, 1.8);
-                    c.line((42.5, cy), (42.5, cy + 6.0), fg, 1.8);
-                    c.text("되돌리기", area(48.0, r.top, 64.0, 34.0), &g.label, fg);
-                    c.text("Ctrl+Z", area(117.0, r.top, 48.0, 34.0), &g.small, SUBTLE);
+                Action::Undo | Action::Redo => {
+                    let direction = if action == Action::Undo { 1.0 } else { -1.0 };
+                    let x = r.left + 10.0;
+                    let points = [
+                        (-5.0, -2.0),
+                        (0.0, -2.0),
+                        (1.9, -1.6),
+                        (3.5, -0.5),
+                        (4.6, 1.1),
+                        (5.0, 3.0),
+                        (5.0, 5.0),
+                    ];
+                    for pair in points.windows(2) {
+                        c.line(
+                            (x + pair[0].0 * direction, cy + pair[0].1),
+                            (x + pair[1].0 * direction, cy + pair[1].1),
+                            fg,
+                            1.5,
+                        );
+                    }
+                    for dy in [-6.0, 2.0] {
+                        c.line(
+                            (x - 5.0 * direction, cy - 2.0),
+                            (x - direction, cy + dy),
+                            fg,
+                            1.5,
+                        );
+                    }
+                    c.text(
+                        if action == Action::Undo { "되돌리기" } else { "다시 실행" },
+                        area(r.left + 20.0, r.top, 54.0, 34.0),
+                        &g.small,
+                        fg,
+                    );
                 }
                 Action::Copy => {
                     let fill = if !enabled {
@@ -468,7 +625,7 @@ impl Toolbar {
                     c.text("닫기", area(47.0, r.top, 40.0, 36.0), &g.label, fg);
                     c.text("Alt+F4", area(114.0, r.top, 51.0, 36.0), &g.small, SUBTLE);
                 }
-                Action::Panel | Action::Color(_) | Action::PickColor => {}
+                Action::Panel | Action::MoveToolbar | Action::Color(_) | Action::PickColor => {}
             }
         }
         c.text(

@@ -64,10 +64,10 @@ struct Pan {
     offset: Point,
 }
 
-enum UndoChange {
-    Added,
-    TextEdited { index: usize, previous: TextBox },
-    TextDeleted { index: usize, previous: TextBox },
+enum Change {
+    Remove { index: usize },
+    Insert { index: usize, value: Annotation },
+    ReplaceText { index: usize, value: TextBox },
 }
 
 pub struct Editor {
@@ -81,7 +81,8 @@ pub struct Editor {
     last_marking_tool: Tool,
     drag: Option<Drag>,
     pan: Option<Pan>,
-    history: Vec<UndoChange>,
+    history: Vec<Change>,
+    redo: Vec<Change>,
 }
 
 impl Editor {
@@ -106,6 +107,7 @@ impl Editor {
             drag: None,
             pan: None,
             history: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -170,8 +172,10 @@ impl Editor {
         } else if drag.mark.points.len() > 1
             && (drag.mark.tool == Tool::Pen || drag.mark.points[0] != drag.mark.points[1])
         {
+            let index = self.marks.len();
             self.marks.push(Annotation::Shape(drag.mark));
-            self.history.push(UndoChange::Added);
+            self.history.push(Change::Remove { index });
+            self.redo.clear();
         }
     }
 
@@ -230,8 +234,10 @@ impl Editor {
         let empty = value.text.trim().is_empty();
         let Some(index) = index else {
             if !empty {
+                let index = self.marks.len();
                 self.marks.push(Annotation::Text(value));
-                self.history.push(UndoChange::Added);
+                self.history.push(Change::Remove { index });
+                self.redo.clear();
             }
             return;
         };
@@ -241,16 +247,14 @@ impl Editor {
         if !empty && *previous == value {
             return;
         }
-        let previous = previous.clone();
-        if empty {
-            self.marks.remove(index);
-            self.history
-                .push(UndoChange::TextDeleted { index, previous });
+        let change = if empty {
+            Change::Remove { index }
         } else {
-            self.marks[index] = Annotation::Text(value);
-            self.history
-                .push(UndoChange::TextEdited { index, previous });
-        }
+            Change::ReplaceText { index, value }
+        };
+        let inverse = self.apply(change);
+        self.history.push(inverse);
+        self.redo.clear();
     }
 
     pub fn text_at(&self, screen: Point) -> Option<usize> {
@@ -261,21 +265,53 @@ impl Editor {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.history.is_empty()
+        !self.dragging() && !self.panning() && !self.history.is_empty()
     }
 
     pub fn undo(&mut self) {
-        match self.history.pop() {
-            Some(UndoChange::Added) => {
-                self.marks.pop();
+        if self.dragging() || self.panning() {
+            return;
+        }
+        if let Some(change) = self.history.pop() {
+            let inverse = self.apply(change);
+            self.redo.push(inverse);
+        }
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.dragging() && !self.panning() && !self.redo.is_empty()
+    }
+
+    pub fn redo(&mut self) {
+        if self.dragging() || self.panning() {
+            return;
+        }
+        if let Some(change) = self.redo.pop() {
+            let inverse = self.apply(change);
+            self.history.push(inverse);
+        }
+    }
+
+    // 역연산이 제거·교체한 값을 소유하므로 큰 펜 선도 복제하지 않는다.
+    fn apply(&mut self, change: Change) -> Change {
+        match change {
+            Change::Remove { index } => Change::Insert {
+                index,
+                value: self.marks.remove(index),
+            },
+            Change::Insert { index, value } => {
+                self.marks.insert(index, value);
+                Change::Remove { index }
             }
-            Some(UndoChange::TextEdited { index, previous }) => {
-                self.marks[index] = Annotation::Text(previous);
+            Change::ReplaceText { index, value } => {
+                let Annotation::Text(previous) = &mut self.marks[index] else {
+                    unreachable!("글상자 교체 이력은 글상자에만 적용한다");
+                };
+                Change::ReplaceText {
+                    index,
+                    value: std::mem::replace(previous, value),
+                }
             }
-            Some(UndoChange::TextDeleted { index, previous }) => {
-                self.marks.insert(index, Annotation::Text(previous));
-            }
-            None => {}
         }
     }
 
@@ -865,6 +901,168 @@ mod tests {
         editor.undo();
         assert!(editor.marks.is_empty());
         assert!(!editor.can_undo());
+    }
+
+    #[test]
+    fn mixed_history_round_trips_preserve_order_text_format_and_pen_storage() {
+        let mut editor = editor();
+        let mut states = vec![editor.marks.clone()];
+        editor.begin(Point::new(10.0, 20.0));
+        editor.finish(Point::new(30.0, 40.0));
+        states.push(editor.marks.clone());
+        editor.set_text(None, text_box("원문"));
+        states.push(editor.marks.clone());
+        editor.set_tool(Tool::Pen);
+        editor.begin(Point::new(50.0, 60.0));
+        editor.drag(Point::new(60.0, 70.0));
+        editor.finish(Point::new(70.0, 80.0));
+        let pen_storage = shape(&editor.marks[2]).points.as_ptr();
+        states.push(editor.marks.clone());
+        let mut edited = text_box("수정\n본문");
+        edited.bounds = Rect::new(-200, 10, 200, 200);
+        edited.style = TextStyle {
+            font: "굴림".to_owned(),
+            size: 32,
+            color: 0x123456,
+            bold: true,
+            italic: true,
+            underline: true,
+            align: TextAlign::Right,
+        };
+        editor.set_text(Some(1), edited);
+        states.push(editor.marks.clone());
+        editor.set_text(Some(1), text_box(" \t\r\n"));
+        states.push(editor.marks.clone());
+        editor.set_text(None, text_box("마지막 글상자"));
+        states.push(editor.marks.clone());
+
+        for _ in 0..3 {
+            for expected in states[..states.len() - 1].iter().rev() {
+                assert!(editor.can_undo());
+                editor.undo();
+                assert_eq!(&editor.marks, expected);
+            }
+            assert!(!editor.can_undo());
+            editor.undo();
+            assert!(editor.marks.is_empty());
+            for expected in &states[1..] {
+                assert!(editor.can_redo());
+                editor.redo();
+                assert_eq!(&editor.marks, expected);
+            }
+            assert!(!editor.can_redo());
+            editor.redo();
+            assert_eq!(&editor.marks, states.last().unwrap());
+            assert_eq!(shape(&editor.marks[1]).points.as_ptr(), pen_storage);
+        }
+    }
+
+    #[test]
+    fn committed_shape_text_add_edit_and_delete_each_discard_redo_branch() {
+        for branch in 0..4 {
+            let mut editor = editor();
+            editor.set_text(None, text_box("원문"));
+            editor.set_text(Some(0), text_box("이전 분기"));
+            editor.undo();
+            assert!(editor.can_redo());
+            let original = editor.marks.clone();
+            match branch {
+                0 => {
+                    editor.begin(Point::new(10.0, 20.0));
+                    editor.finish(Point::new(30.0, 40.0));
+                }
+                1 => editor.set_text(None, text_box("새 글상자")),
+                2 => editor.set_text(Some(0), text_box("새 수정")),
+                _ => editor.set_text(Some(0), text_box(" \t")),
+            }
+            let committed = editor.marks.clone();
+            assert!(!editor.can_redo());
+            editor.redo();
+            assert_eq!(editor.marks, committed);
+            editor.undo();
+            assert_eq!(editor.marks, original);
+            editor.redo();
+            assert_eq!(editor.marks, committed);
+            assert!(!editor.can_redo());
+        }
+    }
+
+    #[test]
+    fn unchanged_text_empty_drafts_selection_and_view_changes_preserve_redo() {
+        let mut editor = editor();
+        editor.begin(Point::new(10.0, 20.0));
+        editor.finish(Point::new(30.0, 40.0));
+        editor.set_text(None, text_box("첫째\n둘째"));
+        editor.set_text(Some(1), text_box("나중 수정"));
+        let redone = editor.marks.clone();
+        editor.undo();
+        let unchanged = editor.marks.clone();
+
+        editor.set_text(Some(1), text_box("첫째\n둘째"));
+        editor.set_text(Some(0), text_box("도형은 수정하지 않음"));
+        editor.set_text(Some(99), text_box("없는 항목"));
+        editor.set_text(None, text_box(" \r\n\t"));
+        for tool in [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen] {
+            editor.set_tool(tool);
+            editor.begin(Point::new(50.0, 60.0));
+            editor.finish(Point::new(50.0, 60.0));
+        }
+        editor.begin(Point::new(50.0, 60.0));
+        editor.drag(Point::new(70.0, 80.0));
+        editor.cancel_drag();
+        select(&mut editor, Point::new(10.0, 20.0), Point::new(30.0, 40.0));
+        editor.wheel(Point::new(100.0, 100.0), 360);
+        assert!(editor.begin_pan(Point::new(100.0, 100.0)));
+        editor.pan_to(Point::new(120.0, 130.0));
+        editor.end_pan();
+        editor.reset_view();
+        editor.set_tool(Tool::Text);
+        assert_eq!(editor.marks, unchanged);
+        assert!(editor.can_redo());
+        editor.redo();
+        assert_eq!(editor.marks, redone);
+    }
+
+    #[test]
+    fn undo_redo_ignore_active_marking_selection_and_pan_without_consuming_history() {
+        let mut editor = editor();
+        editor.set_text(None, text_box("먼저"));
+        editor.set_text(None, text_box("나중"));
+        let redone = editor.marks.clone();
+        editor.undo();
+        let unchanged = editor.marks.clone();
+
+        for tool in [Tool::Pen, Tool::Select] {
+            editor.set_tool(tool);
+            assert!(editor.begin(Point::new(10.0, 20.0)));
+            editor.drag(Point::new(30.0, 40.0));
+            assert!(!editor.can_undo());
+            assert!(!editor.can_redo());
+            editor.undo();
+            editor.redo();
+            assert!(editor.dragging());
+            assert_eq!(editor.marks, unchanged);
+            editor.cancel_drag();
+            assert!(editor.can_undo());
+            assert!(editor.can_redo());
+        }
+        let pointer = Point::new(100.0, 100.0);
+        editor.wheel(pointer, 360);
+        assert!(editor.begin_pan(pointer));
+        editor.pan_to(Point::new(120.0, 130.0));
+        let offset = editor.view.offset();
+        assert!(!editor.can_undo());
+        assert!(!editor.can_redo());
+        editor.undo();
+        editor.redo();
+        assert!(editor.panning());
+        assert_eq!(editor.view.offset(), offset);
+        assert_eq!(editor.marks, unchanged);
+        editor.end_pan();
+        editor.redo();
+        assert_eq!(editor.marks, redone);
+        editor.undo();
+        assert_eq!(editor.marks, unchanged);
     }
 
     #[test]

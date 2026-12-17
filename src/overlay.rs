@@ -160,8 +160,9 @@ fn dispatch_input(message: &mut MSG) {
             let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             let shortcut = match (input.is_some(), ctrl) {
                 (_, _) if [VK_RETURN, VK_ESCAPE, VK_TAB].contains(&key) => true,
-                (true, true) => [VK_A, VK_B, VK_I, VK_U, VK_0, VK_NUMPAD0].contains(&key),
-                (false, true) => [VK_Z, VK_0, VK_NUMPAD0].contains(&key),
+                (true, true) => [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0]
+                    .contains(&key),
+                (false, true) => [VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key),
                 (false, false) => [VK_T, VK_S].contains(&key),
                 _ => false,
             };
@@ -261,6 +262,21 @@ impl Session {
         self.monitors[self.primary].window.0
     }
 
+    // 도구막대를 다른 모니터로 옮겨도 타이머와 클립보드를 소유한 창은 유지한다.
+    fn toolbar_monitor(&self) -> &Monitor {
+        self.monitors
+            .iter()
+            .find(|m| m.bounds == self.toolbar.bounds)
+            .unwrap_or(&self.monitors[self.primary])
+    }
+
+    fn move_toolbar(&mut self, point: Point) {
+        if let Some(m) = self.monitors.iter().find(|m| m.bounds.contains(point)) {
+            self.toolbar.move_to(point, m.bounds, m.dpi);
+            self.repaint();
+        }
+    }
+
     fn repaint(&self) {
         for monitor in &self.monitors {
             unsafe {
@@ -276,7 +292,7 @@ impl Session {
         let bounds = monitor.bounds;
         let dpi = monitor.dpi;
         let paint_ui = |canvas: &crate::render::Canvas| {
-            if index != self.primary {
+            if bounds != self.toolbar.bounds {
                 return;
             }
             self.toolbar.paint(
@@ -414,7 +430,7 @@ impl Session {
         if action == Action::Close {
             return self.close();
         }
-        if self.pending.is_some() || !action.enabled(&self.editor) {
+        if self.pending.is_some() || !self.toolbar.enabled(action, &self.editor) {
             return;
         }
         self.notice = None;
@@ -437,8 +453,8 @@ impl Session {
                     self.sync_text();
                 }
                 self.dialog = Some(action);
-                if unsafe { PostMessageW(Some(self.owner()), SHOW_SETTINGS, WPARAM(0), LPARAM(0)) }
-                    .is_err()
+                let host = self.toolbar_monitor().window.0;
+                if unsafe { PostMessageW(Some(host), SHOW_SETTINGS, WPARAM(0), LPARAM(0)) }.is_err()
                 {
                     self.dialog = None;
                     self.notice = Some("설정 창을 열 수 없습니다.".into());
@@ -456,13 +472,17 @@ impl Session {
             Action::Align(align) => self.change_font(|s| s.align = align),
             Action::FinishText => self.finish_text(true),
             Action::DeleteText => self.delete_text(),
+            Action::Undo | Action::Redo if self.active.is_some() => {
+                self.restore_draft(action == Action::Redo);
+            }
             Action::Undo => self.editor.undo(),
+            Action::Redo => self.editor.redo(),
             Action::ResetZoom => {
                 self.editor.reset_view();
                 self.position_ime();
             }
             Action::Copy => return self.start_copy(),
-            Action::Panel | Action::Close => return,
+            Action::Panel | Action::MoveToolbar | Action::Close => return,
         }
         self.refocus_text();
         self.repaint();
@@ -475,6 +495,7 @@ impl Session {
             } else if self.interacting() {
                 self.cancel_text_drag();
                 self.editor.cancel_drag();
+                self.toolbar.cancel_move();
                 self.toolbar.pressed = None;
             } else if self.active.is_some() {
                 self.finish_text(false);
@@ -505,6 +526,11 @@ impl Session {
             return;
         }
         match (key, ctrl) {
+            (k, true)
+                if k == VK_Y.0 || (k == VK_Z.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0) =>
+            {
+                self.action(Action::Redo)
+            }
             (k, true) if k == VK_Z.0 => self.action(Action::Undo),
             (k, true) if k == VK_0.0 || k == VK_NUMPAD0.0 => self.action(Action::ResetZoom),
             (k, false) if k == VK_S.0 => self.action(Action::Tool(Tool::Select)),
@@ -516,12 +542,14 @@ impl Session {
     }
 
     fn set_cursor(&self, p: Point, dpi: f32) {
-        let id = if self.editor.panning() {
+        let id = if self.editor.panning() || self.toolbar.pressed == Some(Action::MoveToolbar) {
             IDC_SIZEALL
         } else if self.editor.dragging() {
             IDC_CROSS
         } else if let Some(action) = self.toolbar.hit(p) {
-            if action.enabled(&self.editor) {
+            if action == Action::MoveToolbar {
+                IDC_SIZEALL
+            } else if self.toolbar.enabled(action, &self.editor) {
                 IDC_HAND
             } else {
                 IDC_ARROW
@@ -582,8 +610,11 @@ impl Session {
                     return;
                 }
                 if let Some(action) = hit {
-                    if !action.enabled(&self.editor) {
+                    if !self.toolbar.enabled(action, &self.editor) {
                         return;
+                    }
+                    if action == Action::MoveToolbar {
+                        self.toolbar.begin_move(p);
                     }
                     self.toolbar.pressed = hit;
                     self.toolbar.hover = hit;
@@ -600,7 +631,9 @@ impl Session {
                 self.repaint();
             }
             WM_MOUSEMOVE => {
-                if self.editor.panning() {
+                if self.toolbar.pressed == Some(Action::MoveToolbar) {
+                    self.move_toolbar(p);
+                } else if self.editor.panning() {
                     self.editor.pan_to(p);
                     self.position_ime();
                     self.repaint();
@@ -612,21 +645,25 @@ impl Session {
                 } else if self.toolbar.hover != hit {
                     self.toolbar.hover = hit;
                     unsafe {
-                        let _ = InvalidateRect(Some(self.owner()), None, false);
+                        let _ = InvalidateRect(Some(self.toolbar_monitor().window.0), None, false);
                     }
                 }
             }
             WM_LBUTTONUP if !self.editor.panning() => {
                 let pressed = self.toolbar.pressed.take();
-                if self.text_drag.is_some() {
+                if pressed == Some(Action::MoveToolbar) {
+                    self.move_toolbar(p);
+                    self.toolbar.end_move();
+                } else if self.text_drag.is_some() {
                     self.drag_text(p);
-                    self.text_drag = None;
+                    self.finish_text_drag();
                 } else if self.editor.dragging() {
                     self.editor.finish(p);
                 }
                 self.release_mouse();
-                self.toolbar.hover = hit;
+                self.toolbar.hover = self.toolbar.hit(p);
                 if let Some(action) = pressed
+                    && action != Action::MoveToolbar
                     && hit == Some(action)
                 {
                     self.action(action);
@@ -678,6 +715,7 @@ impl Session {
             WM_CANCELMODE | WM_CAPTURECHANGED => {
                 self.cancel_text_drag();
                 self.editor.cancel_drag();
+                self.toolbar.cancel_move();
                 self.toolbar.pressed = None;
                 if msg == WM_CANCELMODE {
                     self.release_mouse();
@@ -726,7 +764,7 @@ fn show_settings(hwnd: HWND) {
         let session = cell.try_borrow().ok()?;
         let app = session.as_ref()?;
         let action = app.dialog?;
-        if app.closing || app.owner() != hwnd {
+        if app.closing || app.toolbar_monitor().window.0 != hwnd {
             return None;
         }
         let color = if app.editor.tool == Tool::Text {

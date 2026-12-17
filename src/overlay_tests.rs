@@ -261,6 +261,8 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
         text_input_survives_overlay_focus_changes();
         ime_completion_precedes_line_break_commit_and_tool_change();
         return_to_text_and_resize_large_font_from_top_left();
+        move_toolbar_and_draw_on_the_uncovered_image();
+        draft_and_finished_history_are_independent();
         close_during_text_input_skips_copy();
     });
 }
@@ -293,6 +295,10 @@ fn pump_text() {
 }
 
 fn key(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool) {
+    modified_key(hwnd, key, ctrl, false);
+}
+
+fn modified_key(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool, shift: bool) {
     // 가상 키 상태는 이 비활성 데스크톱의 시험 스레드에만 적용한다.
     let mut old = [0u8; 256];
     unsafe {
@@ -301,6 +307,9 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool) {
     let mut state = [0u8; 256];
     if ctrl {
         state[VK_CONTROL.0 as usize] = 0x80;
+    }
+    if shift {
+        state[VK_SHIFT.0 as usize] = 0x80;
     }
     unsafe {
         SetKeyboardState(&state).unwrap();
@@ -488,6 +497,78 @@ fn click_tool(hwnd: HWND, action: Action) {
     let p = button(hwnd, action);
     drag(hwnd, p, p);
     pump_text();
+}
+
+fn move_toolbar_and_draw_on_the_uncovered_image() {
+    scenario(|main, other| {
+        let old = button(main, Action::Tool(Tool::Rectangle));
+        let grip = button(main, Action::MoveToolbar);
+        drag(main, grip, (245, 85));
+        inspect(|app| {
+            assert!(app.editor.marks.is_empty());
+            assert!(app.toolbar.hit(Point::new(old.0 as f64, old.1 as f64)).is_none());
+        });
+        drag(main, old, (old.0 - 80, old.1 + 60));
+        click_tool(main, Action::Undo);
+        inspect(|app| assert!(app.editor.marks.is_empty() && app.editor.can_redo()));
+        let moved = button(main, Action::MoveToolbar);
+        send(main, WM_LBUTTONDOWN, 1, moved.0, moved.1);
+        send(main, WM_MOUSEMOVE, 1, -220, 100);
+        key(main, VK_ESCAPE, false);
+        assert_eq!(button(main, Action::MoveToolbar), moved);
+        drag(main, moved, (-220, 100));
+        click_tool(other, Action::Redo);
+        inspect(|app| {
+            assert_eq!(app.editor.marks.len(), 1);
+            assert!(!app.editor.can_redo());
+            assert_eq!(app.toolbar_monitor().window.0, other);
+        });
+        key(main, VK_TAB, false);
+        key(main, VK_TAB, false);
+        click_tool(other, Action::Close);
+    });
+}
+
+fn draft_and_finished_history_are_independent() {
+    scenario(|main, _| {
+        drag(main, (55, 30), (110, 80));
+        key(main, VK_T, false);
+        drag(main, (200, 210), (480, 320));
+        type_text("한글");
+        let edit = text_hwnd();
+        key(edit, VK_B, true);
+        drag(main, (480, 320), (560, 375));
+        key(edit, VK_Z, true);
+        inspect(|app| {
+            let value = &app.active.as_ref().unwrap().draft.value;
+            assert_eq!(value.bounds, Rect::new(200, 210, 480, 320));
+            assert!(value.style.bold);
+        });
+        click_tool(main, Action::Undo);
+        inspect(|app| assert!(!app.font_style().bold));
+        modified_key(edit, VK_Z, true, true);
+        click_tool(main, Action::Redo);
+        inspect(|app| {
+            let value = &app.active.as_ref().unwrap().draft.value;
+            assert_eq!(value.bounds, Rect::new(200, 210, 560, 375));
+            assert!(value.style.bold);
+            assert_eq!(app.editor.marks.len(), 1);
+        });
+        key(edit, VK_RETURN, true);
+        type_text("두 번째");
+        key(edit, VK_Z, true);
+        inspect(|app| assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글\r\n"));
+        key(edit, VK_Y, true);
+        key(edit, VK_RETURN, false);
+        key(main, VK_Z, true);
+        inspect(|app| assert_eq!(app.editor.marks.len(), 1));
+        modified_key(main, VK_Z, true, true);
+        inspect(|app| assert_eq!(text_at(app, 1).text, "한글\r\n두 번째"));
+        key(main, VK_Z, true);
+        key(main, VK_Y, true);
+        inspect(|app| assert_eq!(app.editor.marks.len(), 2));
+        click_tool(main, Action::Close);
+    });
 }
 
 fn text_at(app: &Session, index: usize) -> &TextBox {

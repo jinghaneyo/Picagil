@@ -4,21 +4,115 @@ use crate::{
     text_box::{self, Draft, Frame, Grip, TextDrag},
 };
 use picagil::model::{Annotation, TextBox};
+use std::time::{Duration, Instant};
+
+// 확정 전 편집은 한 상자 안에서만 되돌린다. 원본 이미지와 다른 마킹은 복제하지 않는다.
+struct Revision {
+    value: TextBox,
+    selection: (u32, u32),
+}
+
+#[derive(Default)]
+struct TextHistory {
+    undo: Vec<Revision>,
+    redo: Vec<Revision>,
+    before_ime: Option<Revision>,
+    typing: Option<Instant>,
+}
+
+impl TextHistory {
+    fn record(&mut self, previous: Revision, typing: bool) {
+        const LIMIT: usize = 100;
+        let merge = typing
+            && self
+                .typing
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(1));
+        if !merge {
+            if self.undo.len() == LIMIT {
+                self.undo.remove(0);
+            }
+            self.undo.push(previous);
+        }
+        self.redo.clear();
+        self.typing = typing.then(Instant::now);
+    }
+}
 
 pub(super) struct ActiveText {
     pub input: NativeEdit,
     pub draft: Draft,
+    history: TextHistory,
+}
+
+impl ActiveText {
+    fn revision(&self) -> Revision {
+        Revision {
+            value: self.draft.value.clone(),
+            selection: self.draft.selection,
+        }
+    }
+
+    fn restore(&mut self, redo: bool) -> WinResult<()> {
+        let current = self.revision();
+        let h = &mut self.history;
+        let (from, to) = if redo {
+            (&mut h.redo, &mut h.undo)
+        } else {
+            (&mut h.undo, &mut h.redo)
+        };
+        let Some(target) = from.last() else {
+            return Ok(());
+        };
+        self.input.restore(&target.value.text, target.selection)?;
+        let restored = from.pop().unwrap();
+        to.push(current);
+        h.typing = None;
+        self.draft.value = restored.value;
+        self.draft.selection = restored.selection;
+        self.draft.scroll = 0.0;
+        Ok(())
+    }
 }
 
 impl Session {
     pub(super) fn update_toolbar(&mut self) {
-        let m = &self.monitors[self.primary];
+        let (bounds, dpi) = {
+            let m = self.toolbar_monitor();
+            (m.bounds, m.dpi)
+        };
         self.toolbar.update(
-            m.bounds,
-            m.dpi,
+            bounds,
+            dpi,
             self.editor.tool == Tool::Text,
             self.active.is_some(),
         );
+        self.toolbar.edit_history = self.active.as_ref().map_or((false, false), |a| {
+            let h = &a.history;
+            (
+                !h.undo.is_empty() || h.before_ime.is_some(),
+                !h.redo.is_empty() && h.before_ime.is_none(),
+            )
+        });
+    }
+
+    fn flush_input(&mut self) {
+        if let Some(active) = &self.active {
+            active.input.complete_ime();
+            self.sync_text();
+        }
+    }
+
+    pub(super) fn restore_draft(&mut self, redo: bool) {
+        self.flush_input();
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        if let Err(error) = active.restore(redo) {
+            self.notice = Some(format!("편집한 글을 복원할 수 없습니다. {error}"));
+            return;
+        }
+        self.fit_text();
+        self.update_toolbar();
     }
 
     pub(super) fn font_style(&self) -> &TextStyle {
@@ -28,9 +122,15 @@ impl Session {
     }
 
     pub(super) fn change_font(&mut self, change: impl FnOnce(&mut TextStyle)) {
+        self.flush_input();
         if let Some(active) = self.active.as_mut() {
+            let before = active.revision();
             change(&mut active.draft.value.style);
-            self.fit_text();
+            if before.value.style != active.draft.value.style {
+                active.history.record(before, false);
+                self.fit_text();
+                self.update_toolbar();
+            }
         } else {
             change(&mut self.text_style);
         }
@@ -110,21 +210,45 @@ impl Session {
         let Some(active) = self.active.as_mut() else {
             return;
         };
-        let (text, start, end) = active.input.snapshot();
-        if active.draft.value.text != text || active.draft.selection != (start, end) {
+        let (text, start, end, composing) = active.input.snapshot();
+        let changed = active.draft.value.text != text;
+        let moved = active.draft.selection != (start, end);
+        let was_composing = active.history.before_ime.is_some();
+        // 초성·중성·종성 미리보기는 하나의 확정 입력으로 묶는다.
+        if composing {
+            if !was_composing {
+                active.history.before_ime = Some(active.revision());
+            }
+        } else if changed || was_composing {
+            let before = active
+                .history
+                .before_ime
+                .take()
+                .unwrap_or_else(|| active.revision());
+            if before.value.text != text {
+                let typing = before.selection.0 == before.selection.1
+                    && start == end
+                    && end == before.selection.1 + 1
+                    && text.len() > before.value.text.len();
+                active.history.record(before, typing);
+            } else {
+                active.draft.value.bounds = before.value.bounds;
+            }
+        } else if moved {
+            active.history.typing = None;
+        }
+        if changed || moved || was_composing != composing {
             active.draft.value.text = text;
             active.draft.selection = (start, end);
             self.fit_text();
+            self.update_toolbar();
             self.repaint();
         }
     }
 
     pub(super) fn finish_text(&mut self, save: bool) {
-        if let Some(active) = &self.active
-            && save
-        {
-            active.input.complete_ime();
-            self.sync_text();
+        if save {
+            self.flush_input();
         }
         let Some(active) = self.active.take() else {
             return;
@@ -179,6 +303,8 @@ impl Session {
                 native_edit::ITALIC => self.action(Action::Italic),
                 native_edit::UNDERLINE => self.action(Action::Underline),
                 native_edit::RESET_ZOOM => self.action(Action::ResetZoom),
+                native_edit::UNDO => self.action(Action::Undo),
+                native_edit::REDO => self.action(Action::Redo),
                 _ => {}
             }
         }
@@ -254,6 +380,7 @@ impl Session {
         self.active = Some(ActiveText {
             input,
             draft: Draft::new(index, value),
+            history: TextHistory::default(),
         });
         self.update_toolbar();
         self.refocus_text();
@@ -295,6 +422,18 @@ impl Session {
             a.draft.value.bounds = bounds;
             self.fit_text();
             self.repaint();
+        }
+    }
+
+    pub(super) fn finish_text_drag(&mut self) {
+        if let Some(TextDrag::Adjust { initial, .. }) = self.text_drag.take()
+            && let Some(active) = self.active.as_mut()
+            && active.draft.value.bounds != initial
+        {
+            let mut before = active.revision();
+            before.value.bounds = initial;
+            active.history.record(before, false);
+            self.update_toolbar();
         }
     }
 

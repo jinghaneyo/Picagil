@@ -13,7 +13,7 @@ use windows::{
                 },
                 KeyboardAndMouse::{
                     GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_F4, VK_MENU,
-                    VK_NUMPAD0, VK_RETURN, VK_TAB,
+                    VK_NUMPAD0, VK_RETURN, VK_SHIFT, VK_TAB,
                 },
             },
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -32,6 +32,8 @@ pub const BOLD: usize = 5;
 pub const ITALIC: usize = 6;
 pub const UNDERLINE: usize = 7;
 pub const RESET_ZOOM: usize = 8;
+pub const UNDO: usize = 9;
+pub const REDO: usize = 10;
 
 const SUBCLASS_ID: usize = 1;
 
@@ -85,13 +87,14 @@ impl NativeEdit {
     }
 
     /// 문자열과 선택 양끝은 네이티브 EDIT의 CRLF 및 UTF-16 기준이다.
-    pub fn snapshot(&self) -> (String, u32, u32) {
+    pub fn snapshot(&self) -> (String, u32, u32, bool) {
         let length = unsafe { GetWindowTextLengthW(self.hwnd) }.max(0) as usize;
         let mut text = vec![0u16; length + 1];
         let copied = unsafe { GetWindowTextW(self.hwnd, &mut text) }.max(0) as usize;
         text.truncate(copied);
         let mut start = 0u32;
         let mut end = 0u32;
+        let mut composing = false;
         unsafe {
             SendMessageW(
                 self.hwnd,
@@ -110,8 +113,17 @@ impl NativeEdit {
             // 조합은 미리보기용 복사본에만 합치고 네이티브 EDIT에는 쓰지 않는다.
             text.splice(start as usize..end as usize, composition);
             end = composition_end;
+            composing = true;
         }
-        (String::from_utf16_lossy(&text), start, end)
+        (String::from_utf16_lossy(&text), start, end, composing)
+    }
+
+    pub fn restore(&self, text: &str, selection: (u32, u32)) -> Result<()> {
+        unsafe {
+            SetWindowTextW(self.hwnd, &HSTRING::from(text))?;
+        }
+        self.select(selection.0, selection.1);
+        Ok(())
     }
 
     pub fn select(&self, anchor: u32, caret: u32) {
@@ -269,6 +281,7 @@ unsafe extern "system" fn edit_proc(
     if matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN | WM_IME_KEYDOWN) {
         let key = wp.0 as u16;
         let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0
             || message == WM_SYSKEYDOWN && lp.0 & (1 << 29) != 0;
         let event = match key {
@@ -278,6 +291,9 @@ unsafe extern "system" fn edit_proc(
             0x42 if ctrl => Some(BOLD),
             0x49 if ctrl => Some(ITALIC),
             0x55 if ctrl => Some(UNDERLINE),
+            0x5a if ctrl && shift => Some(REDO),
+            0x59 if ctrl => Some(REDO),
+            0x5a if ctrl => Some(UNDO),
             k if ctrl && (k == 0x30 || k == VK_NUMPAD0.0) => Some(RESET_ZOOM),
             _ => None,
         };
@@ -314,10 +330,10 @@ unsafe extern "system" fn edit_proc(
             return LRESULT(0);
         }
     }
-    // Ctrl+B/I/U/A, Enter, Esc, Tab의 문자 통지는 명령 처리와 중복된다.
+    // Ctrl+B/I/U/A/Y/Z, Enter, Esc, Tab의 문자 통지는 명령 처리와 중복된다.
     // Backspace의 0x08은 포함하지 않고 표준 EDIT에 전달한다.
     if matches!(message, WM_CHAR | WM_SYSCHAR)
-        && matches!(wp.0, 0x01 | 0x02 | 0x09 | 0x0a | 0x0d | 0x15 | 0x1b)
+        && matches!(wp.0, 0x01 | 0x02 | 0x09 | 0x0a | 0x0d | 0x15 | 0x19 | 0x1a | 0x1b)
     {
         return LRESULT(0);
     }

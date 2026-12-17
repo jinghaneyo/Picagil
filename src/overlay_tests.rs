@@ -506,7 +506,11 @@ fn move_toolbar_and_draw_on_the_uncovered_image() {
         drag(main, grip, (245, 85));
         inspect(|app| {
             assert!(app.editor.marks.is_empty());
-            assert!(app.toolbar.hit(Point::new(old.0 as f64, old.1 as f64)).is_none());
+            assert!(
+                app.toolbar
+                    .hit(Point::new(old.0 as f64, old.1 as f64))
+                    .is_none()
+            );
         });
         drag(main, old, (old.0 - 80, old.1 + 60));
         click_tool(main, Action::Undo);

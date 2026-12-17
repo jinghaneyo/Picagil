@@ -130,6 +130,62 @@ fn right_menu_scales_and_top_center_stays_available_for_drawing() {
 }
 
 #[test]
+fn menu_background_drags_and_buttons_keep_their_actions() {
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let mut menu = Toolbar::new(bounds, 1.0);
+    // 제목, 배율 버튼, 사각형 버튼, 메뉴 안쪽의 왼쪽 여백.
+    let title = Point::new(1145.0, 144.0);
+    let margin = Point::new(1087.0, 210.0);
+    assert_eq!(menu.hit(title), Some(Action::MoveToolbar));
+    assert_eq!(menu.hit(margin), Some(Action::MoveToolbar));
+    assert_eq!(menu.hit(Point::new(1223., 144.)), Some(Action::ResetZoom));
+    assert_eq!(
+        menu.hit(Point::new(1130., 210.)),
+        Some(Action::Tool(Tool::Rectangle))
+    );
+    menu.begin_move(margin);
+    menu.move_to(Point::new(30., 210.), bounds, 1.);
+    menu.end_move();
+    assert_eq!(menu.hit(title), None);
+    assert_eq!(menu.hit(Point::new(88., 144.)), Some(Action::MoveToolbar));
+    assert_eq!(menu.hit(Point::new(166., 144.)), Some(Action::ResetZoom));
+    assert_eq!(
+        menu.hit(Point::new(73., 210.)),
+        Some(Action::Tool(Tool::Rectangle))
+    );
+}
+
+#[test]
+fn moving_menu_between_displays_keeps_it_reachable_and_allows_cancel() {
+    let first = Rect::new(0, 0, 1280, 800);
+    let second = Rect::new(-960, -80, 0, 520);
+    let mut menu = Toolbar::new(first, 1.);
+    let start = Point::new(1145., 144.);
+    menu.begin_move(start);
+    menu.move_to(Point::new(-959., -79.), second, 2.);
+    assert_eq!(menu.bounds, second);
+    assert_eq!(menu.hit(Point::new(-940., -60.)), Some(Action::MoveToolbar));
+    menu.cancel_move();
+    assert_eq!(menu.bounds, first);
+    assert_eq!(menu.hit(start), Some(Action::MoveToolbar));
+    menu.begin_move(start);
+    menu.move_to(Point::new(-1., 519.), second, 2.);
+    menu.end_move();
+    menu.update(second, 2., true, true);
+    let mut found = (false, false);
+    for y in second.top..second.bottom {
+        for x in (second.left..second.right).step_by(6) {
+            match menu.hit(Point::new(x as f64, y as f64)) {
+                Some(Action::MoveToolbar) => found.0 = true,
+                Some(Action::Close) => found.1 = true,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(found, (true, true));
+}
+
+#[test]
 fn clipboard_error_does_not_cover_toolbar_or_close_button() {
     for (bounds, dpi) in [
         (Rect::new(0, 0, 1024, 600), 2.0),

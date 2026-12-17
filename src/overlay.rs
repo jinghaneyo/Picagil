@@ -160,8 +160,9 @@ fn dispatch_input(message: &mut MSG) {
             let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
             let shortcut = match (input.is_some(), ctrl) {
                 (_, _) if [VK_RETURN, VK_ESCAPE, VK_TAB].contains(&key) => true,
-                (true, true) => [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0]
-                    .contains(&key),
+                (true, true) => {
+                    [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key)
+                }
                 (false, true) => [VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key),
                 (false, false) => [VK_T, VK_S].contains(&key),
                 _ => false,
@@ -482,7 +483,7 @@ impl Session {
                 self.position_ime();
             }
             Action::Copy => return self.start_copy(),
-            Action::Panel | Action::MoveToolbar | Action::Close => return,
+            Action::MoveToolbar | Action::Close => return,
         }
         self.refocus_text();
         self.repaint();
@@ -527,7 +528,8 @@ impl Session {
         }
         match (key, ctrl) {
             (k, true)
-                if k == VK_Y.0 || (k == VK_Z.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0) =>
+                if k == VK_Y.0
+                    || (k == VK_Z.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0) =>
             {
                 self.action(Action::Redo)
             }

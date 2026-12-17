@@ -333,7 +333,10 @@ unsafe extern "system" fn edit_proc(
     // Ctrl+B/I/U/A/Y/Z, Enter, Esc, Tab의 문자 통지는 명령 처리와 중복된다.
     // Backspace의 0x08은 포함하지 않고 표준 EDIT에 전달한다.
     if matches!(message, WM_CHAR | WM_SYSCHAR)
-        && matches!(wp.0, 0x01 | 0x02 | 0x09 | 0x0a | 0x0d | 0x15 | 0x19 | 0x1a | 0x1b)
+        && matches!(
+            wp.0,
+            0x01 | 0x02 | 0x09 | 0x0a | 0x0d | 0x15 | 0x19 | 0x1a | 0x1b
+        )
     {
         return LRESULT(0);
     }

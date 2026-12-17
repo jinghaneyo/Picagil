@@ -23,7 +23,6 @@ const INK: u32 = 0x0d2524;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    Panel,
     MoveToolbar,
     ResetZoom,
     Tool(Tool),
@@ -47,7 +46,6 @@ pub enum Action {
 impl Action {
     pub fn enabled(self, editor: &Editor) -> bool {
         match self {
-            Self::Panel => false,
             Self::Undo => editor.can_undo(),
             Self::Redo => editor.can_redo(),
             Self::Copy => editor.copy_rect().is_some(),
@@ -132,7 +130,7 @@ impl Toolbar {
             p.x - grab.x * self.scale as f64,
             p.y - grab.y * self.scale as f64,
         ));
-        self.moved = true;
+        self.moved = state.moved || self.bounds != state.bounds || self.origin != state.origin;
     }
 
     pub fn end_move(&mut self) {
@@ -146,6 +144,7 @@ impl Toolbar {
             self.origin = state.origin;
             self.scale = state.scale;
             self.moved = state.moved;
+            self.hover = None;
         }
     }
 
@@ -315,23 +314,12 @@ impl Toolbar {
         if !(0.0..WIDTH).contains(&x) || !(0.0..self.height).contains(&y) {
             return None;
         }
-        if y < 51.0 {
-            return Some(
-                if self.buttons.iter().any(|(action, r)| {
-                    *action == Action::ResetZoom
-                        && x >= r.left && x < r.right && y >= r.top && y < r.bottom
-                }) {
-                    Action::ResetZoom
-                } else {
-                    Action::MoveToolbar
-                },
-            );
-        }
+        // 배율과 도구 버튼을 우선하고 제목줄과 나머지 빈 공간은 모두 이동에 쓴다.
         Some(
             self.buttons
                 .iter()
                 .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
-                .map_or(Action::Panel, |(action, _)| *action),
+                .map_or(Action::MoveToolbar, |(action, _)| *action),
         )
     }
 
@@ -371,13 +359,25 @@ impl Toolbar {
         }
         c.panel(panel, 18.0, PANEL, 1.0);
         c.border(panel, 18.0, 0x414c5e, 1.0);
-        logo(c);
-        c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
-        let grip_color = if self.hover == Some(Action::MoveToolbar) {
-            MINT
+        let moving = self.move_state.is_some();
+        let on_grip = moving || self.hover == Some(Action::MoveToolbar);
+        if on_grip {
+            c.panel(area(9.0, 9.0, 105.0, 34.0), 9.0, ACTIVE, 1.0);
+            c.text(
+                if moving {
+                    "이동 중"
+                } else {
+                    "끌어 이동"
+                },
+                area(38.0, 9.0, 63.0, 34.0),
+                &g.label,
+                MINT,
+            );
         } else {
-            SUBTLE
-        };
+            c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
+        }
+        logo(c);
+        let grip_color = if on_grip { MINT } else { SUBTLE };
         for x in [104.0, 109.0] {
             for y in [21.0, 26.0, 31.0] {
                 c.dot(x, y, 1.2, grip_color);
@@ -585,7 +585,11 @@ impl Toolbar {
                         );
                     }
                     c.text(
-                        if action == Action::Undo { "되돌리기" } else { "다시 실행" },
+                        if action == Action::Undo {
+                            "되돌리기"
+                        } else {
+                            "다시 실행"
+                        },
                         area(r.left + 20.0, r.top, 54.0, 34.0),
                         &g.small,
                         fg,
@@ -625,11 +629,15 @@ impl Toolbar {
                     c.text("닫기", area(47.0, r.top, 40.0, 36.0), &g.label, fg);
                     c.text("Alt+F4", area(114.0, r.top, 51.0, 36.0), &g.small, SUBTLE);
                 }
-                Action::Panel | Action::MoveToolbar | Action::Color(_) | Action::PickColor => {}
+                Action::MoveToolbar | Action::Color(_) | Action::PickColor => {}
             }
         }
         c.text(
-            "Tab  ·  도구 숨기기",
+            if moving {
+                "Esc  ·  이동 취소"
+            } else {
+                "Tab  ·  도구 숨기기"
+            },
             area(10.0, self.height - 35.0, 164.0, 28.0),
             &g.small,
             SUBTLE,

@@ -520,12 +520,18 @@ fn selection_ui(
     // 1개의 모니터에만 크기를 띄우며 가급적 선택한 이미지 바깥에 놓는다.
     if bounds.contains(top_left) {
         let bx = x.min((width - 126.0 * dpi).max(0.0));
-        let by = if y >= 34.0 * dpi {
+        // 선택을 마치면 위쪽은 복사 버튼에 양보한다.
+        let by = if editor.dragging() && y >= 34.0 * dpi {
             y - 32.0 * dpi
         } else if bottom + 32.0 * dpi < height {
-            bottom + 6.0 * dpi
+            let below = bottom + 6.0 * dpi;
+            if !editor.dragging() && y < 41.0 * dpi {
+                below.max(y + 46.0 * dpi).min(height - 26.0 * dpi)
+            } else {
+                below
+            }
         } else {
-            y + 6.0 * dpi
+            (bottom - 32.0 * dpi).clamp(0.0, (height - 26.0 * dpi).max(0.0))
         };
         c.transform(Matrix3x2 {
             M11: dpi,

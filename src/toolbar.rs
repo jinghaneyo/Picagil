@@ -25,6 +25,7 @@ const INK: u32 = 0x0d2524;
 pub enum Action {
     MoveToolbar,
     ResetZoom,
+    Shortcuts,
     Tool(Tool),
     Color(u32),
     PickColor,
@@ -40,6 +41,8 @@ pub enum Action {
     Undo,
     Redo,
     Copy,
+    SelectionCopyAndExit,
+    CopyOnly,
     Close,
 }
 
@@ -48,7 +51,9 @@ impl Action {
         match self {
             Self::Undo => editor.can_undo(),
             Self::Redo => editor.can_redo(),
-            Self::Copy => editor.copy_rect().is_some(),
+            Self::Copy | Self::SelectionCopyAndExit | Self::CopyOnly => {
+                editor.copy_rect().is_some()
+            }
             _ => true,
         }
     }
@@ -258,6 +263,7 @@ impl Toolbar {
         } else {
             buttons.push((Action::Copy, area(14.0, 433.0 + extra, 156.0, 44.0)));
         }
+        buttons.push((Action::Shortcuts, area(86.0, height - 35.0, 84.0, 27.0)));
         buttons.push((Action::Close, area(14.0, 485.0 + extra, 156.0, 36.0)));
         Self {
             origin,
@@ -277,9 +283,10 @@ impl Toolbar {
         }
     }
 
-    pub fn notice_layout(&self, bounds: Rect) -> (f32, BoxF) {
+    pub fn notice_layout(&self, bounds: Rect, button_top: Option<i32>) -> (f32, BoxF) {
         // 메뉴 아래 공간이 좁으면 좌우 중 넓은 쪽에 표시해 버튼을 가리지 않는다.
-        let below = (bounds.bottom as f64 - self.origin.y) as f32 - self.height * self.scale;
+        let bottom = button_top.unwrap_or(bounds.bottom);
+        let below = (bottom as f64 - self.origin.y) as f32 - self.height * self.scale;
         let (offset, available) = if self.visible && below < 72.0 * self.scale {
             let left = (self.origin.x - bounds.left as f64).max(0.0) as f32;
             let menu_right = self.origin.x + WIDTH as f64 * self.scale as f64;
@@ -298,11 +305,95 @@ impl Toolbar {
         let width = (w - 24.0).min(580.0);
         let r = area(
             offset / scale + (w - width) / 2.0,
-            bounds.height() as f32 / scale - 60.0,
+            (bottom - bounds.top) as f32 / scale - 60.0,
             width,
             42.0,
         );
         (scale, r)
+    }
+
+    pub fn selection_buttons(&self, bounds: Rect, corner: Point, dpi: f32) -> [(Action, Rect); 2] {
+        // 세로 모니터에서도 메뉴 옆에 두 버튼이 모두 들어가도록 맞춘다.
+        let left = self.origin.x.floor() as i32;
+        let right = (self.origin.x + (WIDTH * self.scale) as f64).ceil() as i32;
+        let menu = self.visible && self.bounds == bounds;
+        let available = if menu {
+            (left - bounds.left).max(bounds.right - right)
+        } else {
+            bounds.width()
+        };
+        let scale = dpi
+            .min(available as f32 / 174.0)
+            .min(bounds.height() as f32 / 48.0);
+        let px = |v: f32| (v * scale).round() as i32;
+        let w = px(166.0);
+        let h = px(34.0);
+        let gap = px(6.0);
+        let mut x = (corner.x.round() as i32 - w)
+            .min(bounds.right - w)
+            .max(bounds.left);
+        let top = corner.y.round() as i32;
+        let y = if top >= bounds.top + h + gap {
+            top - h - gap
+        } else {
+            (top + gap).min(bounds.bottom - h)
+        };
+        if menu {
+            let panel_top = self.origin.y as i32;
+            let bottom = panel_top + (self.height * self.scale).ceil() as i32;
+            if x < right && x + w > left && y < bottom && y + h > panel_top {
+                x = if left - gap - w >= bounds.left {
+                    left - gap - w
+                } else {
+                    right + gap
+                };
+            }
+        }
+        let split = x + px(100.0);
+        [
+            (Action::SelectionCopyAndExit, Rect::new(x, y, split, y + h)),
+            (Action::CopyOnly, Rect::new(split + gap, y, x + w, y + h)),
+        ]
+    }
+
+    pub fn paint_selection_buttons(
+        &self,
+        c: &Canvas,
+        g: &Graphics,
+        bounds: Rect,
+        buttons: [(Action, Rect); 2],
+    ) {
+        let dpi = (buttons[1].1.right - buttons[0].1.left) as f32 / 166.0;
+        c.transform(Matrix3x2::scale(dpi, dpi));
+        for (action, rect) in buttons {
+            let r = area(
+                (rect.left - bounds.left) as f32 / dpi,
+                (rect.top - bounds.top) as f32 / dpi,
+                rect.width() as f32 / dpi,
+                rect.height() as f32 / dpi,
+            );
+            let (label, fill, ink) = if action == Action::SelectionCopyAndExit {
+                ("복사 후 종료", MINT, INK)
+            } else {
+                ("복사", PANEL, TEXT)
+            };
+            c.panel(r, 7.0, fill, 1.0);
+            if self.hover == Some(action) {
+                c.panel(
+                    r,
+                    7.0,
+                    if self.pressed == Some(action) {
+                        0
+                    } else {
+                        0xffffff
+                    },
+                    0.18,
+                );
+            }
+            c.border(r, 7.0, MINT, 1.0);
+            c.text(label, r, &g.label, ink);
+        }
+        c.transform(Matrix3x2::identity());
     }
 
     pub fn hit(&self, screen: Point) -> Option<Action> {
@@ -329,7 +420,6 @@ impl Toolbar {
         g: &Graphics,
         editor: &Editor,
         bounds: Rect,
-        retry: bool,
         style: &TextStyle,
     ) {
         if !self.visible {
@@ -484,6 +574,9 @@ impl Toolbar {
                 c.border(r, 8.0, MINT, 1.25);
             }
             match action {
+                Action::Shortcuts => {
+                    c.text("단축키 설정", r, &g.small, if hover { MINT } else { TEXT })
+                }
                 Action::ResetZoom => c.text(
                     &format!("{:.0}%", editor.view.zoom() * 100.0),
                     r,
@@ -595,6 +688,7 @@ impl Toolbar {
                         fg,
                     );
                 }
+                Action::SelectionCopyAndExit | Action::CopyOnly => unreachable!(),
                 Action::Copy => {
                     let fill = if !enabled {
                         0x2c444a
@@ -610,16 +704,7 @@ impl Toolbar {
                     c.border(area(26.0, cy - 8.5, 11.0, 13.0), 2.0, ink, 1.5);
                     c.panel(area(30.0, cy - 5.0, 12.0, 14.0), 2.0, fill, 1.0);
                     c.border(area(30.0, cy - 5.0, 12.0, 14.0), 2.0, ink, 1.5);
-                    c.text(
-                        if retry {
-                            "다시 복사"
-                        } else {
-                            "복사 후 종료"
-                        },
-                        area(45.0, r.top, 83.0, 44.0),
-                        &g.label,
-                        ink,
-                    );
+                    c.text("복사 후 종료", area(45.0, r.top, 83.0, 44.0), &g.label, ink);
                     c.text("Enter", area(124.0, r.top, 41.0, 44.0), &g.small, ink);
                 }
                 Action::Close => {
@@ -634,11 +719,11 @@ impl Toolbar {
         }
         c.text(
             if moving {
-                "Esc  ·  이동 취소"
+                "Esc · 취소"
             } else {
-                "Tab  ·  도구 숨기기"
+                "Tab · 숨기기"
             },
-            area(10.0, self.height - 35.0, 164.0, 28.0),
+            area(9.0, self.height - 35.0, 74.0, 27.0),
             &g.small,
             SUBTLE,
         );

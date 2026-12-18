@@ -24,6 +24,8 @@ use crate::{
     dialogs,
     native_edit::EDIT_EVENT,
     render::{Graphics, Preview},
+    shortcut_dialog,
+    shortcuts::Shortcuts,
     text_box::{Grip, MAX_FONT, MIN_FONT, TextDrag},
     toolbar::{Action, Toolbar},
 };
@@ -68,6 +70,7 @@ struct Monitor {
 struct PendingCopy {
     dib: PreparedDib,
     remaining: u8,
+    exit_after_copy: bool,
 }
 
 struct Session {
@@ -76,6 +79,7 @@ struct Session {
     text_drag: Option<TextDrag>,
     text_style: TextStyle,
     dialog: Option<Action>,
+    shortcuts: Shortcuts,
     custom_colors: [COLORREF; 16],
     monitors: Vec<Monitor>,
     primary: usize,
@@ -91,8 +95,12 @@ struct Session {
 }
 
 pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
-    let session = Session::new(tiles, PreparedDib::try_publish)
+    let mut session = Session::new(tiles, PreparedDib::try_publish)
         .map_err(|e| format!("편집 창을 준비하지 못했습니다. {e}"))?;
+    match Shortcuts::load() {
+        Ok(keys) => session.shortcuts = keys,
+        Err(reason) => session.notice = Some(format!("기본 단축키를 사용합니다. {reason}")),
+    }
     let windows: Vec<_> = session.monitors.iter().map(|m| m.window.0).collect();
     let active = session.owner();
     SESSION.with(|cell| cell.replace(Some(session)));
@@ -132,6 +140,18 @@ pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
     result
 }
 
+// 설정 창의 입력란 순서와 동일하다. 기존 S, T, Enter는 별도로 유지한다.
+const SHORTCUT_ACTIONS: [Action; 8] = [
+    Action::Tool(Tool::Select),
+    Action::Tool(Tool::Rectangle),
+    Action::Tool(Tool::Text),
+    Action::Tool(Tool::Ellipse),
+    Action::Tool(Tool::Arrow),
+    Action::Tool(Tool::Pen),
+    Action::CopyOnly,
+    Action::Copy,
+];
+
 fn dispatch_input(message: &mut MSG) {
     let mut translate = true;
     if matches!(
@@ -151,25 +171,62 @@ fn dispatch_input(message: &mut MSG) {
                 app.active.as_ref().map(|a| a.input.hwnd()),
             )
         });
-        // IME가 처리하는 키의 원래 값은 대상 창 변경과 TranslateMessage 전에 조회한다.
-        if message.message == WM_KEYDOWN
-            && message.wParam.0 == VK_PROCESSKEY.0 as usize
+        if matches!(message.message, WM_KEYDOWN | WM_SYSKEYDOWN)
             && (overlay || input == Some(message.hwnd))
         {
-            let key = VIRTUAL_KEY(unsafe { ImmGetVirtualKey(message.hwnd) } as u16);
-            let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
-            let shortcut = match (input.is_some(), ctrl) {
-                (_, _) if [VK_RETURN, VK_ESCAPE, VK_TAB].contains(&key) => true,
-                (true, true) => {
-                    [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key)
-                }
-                (false, true) => [VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key),
-                (false, false) => [VK_T, VK_S].contains(&key),
-                _ => false,
+            let ime = message.wParam.0 == VK_PROCESSKEY.0 as usize;
+            let key = if ime {
+                VIRTUAL_KEY(unsafe { ImmGetVirtualKey(message.hwnd) } as u16)
+            } else {
+                VIRTUAL_KEY(message.wParam.0 as u16)
             };
-            if shortcut {
-                message.wParam = WPARAM(key.0 as usize);
-                translate = false;
+            let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+            let ctrl = down(VK_CONTROL);
+            let shift = down(VK_SHIFT);
+            let alt = down(VK_MENU)
+                || (message.message == WM_SYSKEYDOWN && message.lParam.0 & (1 << 29) != 0);
+            // 문자 변환 전에 처리해 글상자에 단축키의 제어 문자가 남지 않게 한다.
+            // 편집 중에는 일반 문자, Shift 입력과 AltGr 조합을 입력기에 맡긴다.
+            let text_clipboard = ctrl && !shift && !alt && [VK_C, VK_X, VK_V].contains(&key);
+            let editing_text = input.is_some()
+                && !(VK_F1.0..=VK_F12.0).contains(&key.0)
+                && ((!ctrl && !alt) || (ctrl && alt) || text_clipboard);
+            if !editing_text
+                && !down(VK_LWIN)
+                && !down(VK_RWIN)
+                && SESSION.with(|cell| {
+                    let mut session = cell.borrow_mut();
+                    let Some(app) = session.as_mut() else {
+                        return false;
+                    };
+                    let Some(index) = app.shortcuts.lookup(key.0, ctrl, shift, alt) else {
+                        return false;
+                    };
+                    if message.lParam.0 & (1 << 30) == 0
+                        && !app.interacting()
+                        && app.pending.is_none()
+                    {
+                        app.action(SHORTCUT_ACTIONS[index]);
+                    }
+                    true
+                })
+            {
+                return;
+            }
+            if ime && !alt {
+                let fixed = match (input.is_some(), ctrl) {
+                    _ if [VK_RETURN, VK_ESCAPE, VK_TAB].contains(&key) => true,
+                    (true, true) => {
+                        [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key)
+                    }
+                    (false, true) => [VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key),
+                    (false, false) => !shift && [VK_T, VK_S].contains(&key),
+                    _ => false,
+                };
+                if fixed {
+                    message.wParam = WPARAM(key.0 as usize);
+                    translate = false;
+                }
             }
         }
         // 다른 모니터의 창에 먼저 도착한 문자도 현재 편집기에 한 번만 전달한다.
@@ -244,6 +301,7 @@ impl Session {
             text_drag: None,
             text_style: TextStyle::default(),
             dialog: None,
+            shortcuts: Shortcuts::default(),
             custom_colors: [COLORREF(0xffffff); 16],
             monitors,
             primary,
@@ -286,26 +344,67 @@ impl Session {
         }
     }
 
+    fn selection_buttons(&self) -> Option<(Rect, [(Action, Rect); 2])> {
+        let selection = self.editor.copy_rect()?;
+        let view = &self.editor.view;
+        let a = view.to_screen(Point::new(selection.left as f64, selection.top as f64));
+        let b = view.to_screen(Point::new(selection.right as f64, selection.bottom as f64));
+        let screen = Rect::new(
+            a.x.floor() as i32,
+            a.y.floor() as i32,
+            b.x.ceil() as i32,
+            b.y.ceil() as i32,
+        );
+        let (monitor, visible) = self
+            .monitors
+            .iter()
+            .filter_map(|m| screen.intersection(m.bounds).map(|r| (m, r)))
+            .max_by_key(|(_, r)| (r.right, -r.top))?;
+        let corner = Point::new(visible.right as f64, visible.top as f64);
+        Some((
+            monitor.bounds,
+            self.toolbar
+                .selection_buttons(monitor.bounds, corner, monitor.dpi),
+        ))
+    }
+
+    fn hit(&self, p: Point) -> Option<Action> {
+        self.toolbar.hit(p).or_else(|| {
+            self.selection_buttons()?
+                .1
+                .into_iter()
+                .find(|(_, r)| r.contains(p))
+                .map(|(action, _)| action)
+        })
+    }
+
     fn paint(&mut self, index: usize) -> WinResult<()> {
+        let buttons = self.selection_buttons();
         let style = self.font_style().clone();
         let draft = self.active.as_ref().map(|a| &a.draft);
         let monitor = &mut self.monitors[index];
         let bounds = monitor.bounds;
         let dpi = monitor.dpi;
         let paint_ui = |canvas: &crate::render::Canvas| {
+            if let Some((host, buttons)) = buttons
+                && bounds == host
+            {
+                self.toolbar
+                    .paint_selection_buttons(canvas, &self.graphics, bounds, buttons);
+            }
             if bounds != self.toolbar.bounds {
                 return;
             }
-            self.toolbar.paint(
-                canvas,
-                &self.graphics,
-                &self.editor,
-                bounds,
-                self.notice.is_some() && self.editor.copy_rect().is_some(),
-                &style,
-            );
+            self.toolbar
+                .paint(canvas, &self.graphics, &self.editor, bounds, &style);
             if let Some(notice) = &self.notice {
-                let (scale, r) = self.toolbar.notice_layout(bounds);
+                let button_top = buttons
+                    .filter(|(host, pair)| {
+                        *host == bounds
+                            && pair[0].1.bottom > bounds.bottom - (60.0 * dpi).ceil() as i32
+                    })
+                    .map(|(_, pair)| pair[0].1.top);
+                let (scale, r) = self.toolbar.notice_layout(bounds, button_top);
                 canvas.transform(Matrix3x2::scale(scale, scale));
                 canvas.panel(r, 10.0, 0x401923, 0.98);
                 canvas.text(notice, r, &self.graphics.label, 0xffe9ec);
@@ -360,7 +459,7 @@ impl Session {
         }
     }
 
-    fn start_copy(&mut self) {
+    fn start_copy(&mut self, exit_after_copy: bool) {
         if self.active.is_some() || self.interacting() {
             return;
         }
@@ -378,7 +477,11 @@ impl Session {
             .and_then(|image| PreparedDib::new(&image));
         match dib {
             Ok(dib) => {
-                self.pending = Some(PendingCopy { dib, remaining: 6 });
+                self.pending = Some(PendingCopy {
+                    dib,
+                    remaining: 6,
+                    exit_after_copy,
+                });
                 self.try_copy();
             }
             Err(reason) => self.copy_failed(reason),
@@ -391,7 +494,8 @@ impl Session {
             return;
         };
         match (self.publish)(&mut copy.dib, owner) {
-            Ok(()) => self.close(),
+            Ok(()) if copy.exit_after_copy => self.close(),
+            Ok(()) => self.stop_retry(),
             Err(CopyError::Busy) => {
                 if copy.remaining > 0
                     && unsafe { SetTimer(Some(owner), RETRY_TIMER, 60, None) } != 0
@@ -399,7 +503,7 @@ impl Session {
                     copy.remaining -= 1;
                 } else {
                     self.copy_failed(
-                        "클립보드를 열 수 없습니다. 잠시 후 Enter로 다시 복사하세요.".into(),
+                        "클립보드를 열 수 없습니다. 잠시 후 복사 버튼을 다시 누르세요.".into(),
                     );
                 }
             }
@@ -448,7 +552,7 @@ impl Session {
                 self.change_font(|s| s.color = rgb)
             }
             Action::Color(rgb) => self.editor.style.color = rgb,
-            Action::PickColor | Action::Font | Action::Size(0) => {
+            Action::Shortcuts | Action::PickColor | Action::Font | Action::Size(0) => {
                 if let Some(a) = &self.active {
                     a.input.complete_ime();
                     self.sync_text();
@@ -482,7 +586,8 @@ impl Session {
                 self.editor.reset_view();
                 self.position_ime();
             }
-            Action::Copy => return self.start_copy(),
+            Action::Copy | Action::SelectionCopyAndExit => return self.start_copy(true),
+            Action::CopyOnly => return self.start_copy(false),
             Action::MoveToolbar | Action::Close => return,
         }
         self.refocus_text();
@@ -526,17 +631,16 @@ impl Session {
             }
             return;
         }
+        if unsafe { GetKeyState(VK_MENU.0 as i32) } < 0 {
+            return;
+        }
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         match (key, ctrl) {
-            (k, true)
-                if k == VK_Y.0
-                    || (k == VK_Z.0 && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0) =>
-            {
-                self.action(Action::Redo)
-            }
+            (k, true) if k == VK_Y.0 || (k == VK_Z.0 && shift) => self.action(Action::Redo),
             (k, true) if k == VK_Z.0 => self.action(Action::Undo),
             (k, true) if k == VK_0.0 || k == VK_NUMPAD0.0 => self.action(Action::ResetZoom),
-            (k, false) if k == VK_S.0 => self.action(Action::Tool(Tool::Select)),
-            (k, false) if k == VK_T.0 => self.action(Action::Tool(Tool::Text)),
+            (k, false) if k == VK_S.0 && !shift => self.action(Action::Tool(Tool::Select)),
+            (k, false) if k == VK_T.0 && !shift => self.action(Action::Tool(Tool::Text)),
             (k, false) if k == VK_RETURN.0 => self.action(Action::Copy),
             (k, false) if k == VK_TAB.0 => self.toggle_toolbar(),
             _ => {}
@@ -548,7 +652,7 @@ impl Session {
             IDC_SIZEALL
         } else if self.editor.dragging() {
             IDC_CROSS
-        } else if let Some(action) = self.toolbar.hit(p) {
+        } else if let Some(action) = self.hit(p) {
             if action == Action::MoveToolbar {
                 IDC_SIZEALL
             } else if self.toolbar.enabled(action, &self.editor) {
@@ -579,7 +683,7 @@ impl Session {
     }
 
     fn pointer(&mut self, hwnd: HWND, msg: u32, p: Point, dpi: f32) {
-        let hit = self.toolbar.hit(p);
+        let hit = self.hit(p);
         match msg {
             WM_RBUTTONDOWN => {
                 if self.interacting()
@@ -646,9 +750,7 @@ impl Session {
                     self.repaint();
                 } else if self.toolbar.hover != hit {
                     self.toolbar.hover = hit;
-                    unsafe {
-                        let _ = InvalidateRect(Some(self.toolbar_monitor().window.0), None, false);
-                    }
+                    self.repaint();
                 }
             }
             WM_LBUTTONUP if !self.editor.panning() => {
@@ -663,7 +765,7 @@ impl Session {
                     self.editor.finish(p);
                 }
                 self.release_mouse();
-                self.toolbar.hover = self.toolbar.hit(p);
+                self.toolbar.hover = self.hit(p);
                 if let Some(action) = pressed
                     && action != Action::MoveToolbar
                     && hit == Some(action)
@@ -743,7 +845,7 @@ impl Session {
             WM_MOUSEWHEEL => {
                 // 휠은 창 내부가 아닌 화면 좌표로 도착한다.
                 let p = mouse_position(lp);
-                if self.toolbar.hit(p).is_some() || self.interacting() || self.pending.is_some() {
+                if self.hit(p).is_some() || self.interacting() || self.pending.is_some() {
                     self.editor.clear_wheel();
                 } else {
                     self.editor.wheel(p, (wp.0 >> 16) as i16 as i32);
@@ -761,6 +863,7 @@ fn show_settings(hwnd: HWND) {
     enum Choice {
         Color(u32),
         Font(TextStyle),
+        Shortcuts(Shortcuts),
     }
     let request = SESSION.with(|cell| {
         let session = cell.try_borrow().ok()?;
@@ -774,12 +877,20 @@ fn show_settings(hwnd: HWND) {
         } else {
             app.editor.style.color
         };
-        Some((action, color, app.font_style().clone(), app.custom_colors))
+        Some((
+            action,
+            color,
+            app.font_style().clone(),
+            app.custom_colors,
+            app.shortcuts,
+        ))
     });
-    let Some((action, color, style, mut swatches)) = request else {
+    let Some((action, color, style, mut swatches, shortcuts)) = request else {
         return;
     };
-    let chosen = if action == Action::PickColor {
+    let chosen = if action == Action::Shortcuts {
+        shortcut_dialog::show(hwnd, shortcuts).map(|v| v.map(Choice::Shortcuts))
+    } else if action == Action::PickColor {
         dialogs::color(hwnd, color, &mut swatches).map(|rgb| rgb.map(Choice::Color))
     } else {
         dialogs::font(hwnd, &style).map(|font| font.map(Choice::Font))
@@ -795,6 +906,7 @@ fn show_settings(hwnd: HWND) {
         }
         app.custom_colors = swatches;
         match chosen {
+            Ok(Some(Choice::Shortcuts(keys))) => app.shortcuts = keys,
             Ok(Some(Choice::Color(rgb))) => app.action(Action::Color(rgb)),
             Ok(Some(Choice::Font(font))) => app.change_font(|style| *style = font),
             Ok(None) => {}

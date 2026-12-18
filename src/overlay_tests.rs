@@ -263,6 +263,93 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             inspect(|app| assert!(app.closing && app.pending.is_none()));
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 1);
         });
+        scenario(|main, _| {
+            modified_key(main, VK_E, false, true);
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Ellipse));
+            modified_key(main, VK_R, false, true);
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Rectangle));
+            key(main, VK_R, true);
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Select));
+            modified_key(main, VK_T, false, true);
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Text));
+            drag(main, (100, 120), (490, 265));
+            type_text("RTE");
+            key(text_hwnd(), VK_R, true);
+            inspect(|app| {
+                assert_eq!(app.editor.tool, Tool::Select);
+                assert!(app.active.is_none() && app.editor.marks.len() == 1);
+                assert!(app.selection_buttons().is_none());
+            });
+            drag(main, (100, 100), (499, 299));
+            let [(exit, left), (stay, right)] =
+                SESSION.with(|s| s.borrow().as_ref().unwrap().selection_buttons().unwrap().1);
+            assert_eq!(
+                (exit, stay),
+                (Action::SelectionCopyAndExit, Action::CopyOnly)
+            );
+            assert_eq!(right.right, 500);
+            let center = |r: Rect| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            ATTEMPTS.store(6, Ordering::Relaxed);
+            drag(main, center(right), center(right));
+            inspect(|app| assert!(app.pending.is_some()));
+            send(main, WM_TIMER, RETRY_TIMER, 0, 0);
+            inspect(|app| {
+                assert!(!app.closing && app.pending.is_none());
+                assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 100, 500, 300)));
+            });
+            drag(main, center(left), center(left));
+            assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 9);
+        });
+        scenario(|main, _| {
+            let settings = button(main, Action::Shortcuts);
+            inspect(|app| {
+                assert_eq!(
+                    app.hit(Point::new(settings.0 as f64, settings.1 as f64)),
+                    Some(Action::Shortcuts)
+                )
+            });
+            SESSION.with(|s| {
+                let mut session = s.borrow_mut();
+                let app = session.as_mut().unwrap();
+                app.shortcuts = Shortcuts([0x0247, 0, 0, 0, VK_F2.0, 0x0444, 0x0243, VK_F5.0]);
+                app.shortcuts.validate().unwrap();
+            });
+            key(main, VK_F2, false);
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Arrow));
+            key(main, VK_R, true);
+            modified_key(main, VK_R, false, true);
+            modified_key(main, VK_T, false, true);
+            modified_key(main, VK_E, false, true);
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Arrow));
+            dispatch_input(&mut MSG {
+                hwnd: main,
+                message: WM_SYSKEYDOWN,
+                wParam: WPARAM(VK_D.0 as usize),
+                lParam: LPARAM(1 << 29),
+                ..Default::default()
+            });
+            inspect(|app| assert_eq!(app.editor.tool, Tool::Pen));
+            key(main, VK_T, false);
+            drag(main, (100, 120), (490, 265));
+            type_text("입력");
+            let bold = SESSION.with(|s| s.borrow().as_ref().unwrap().font_style().bold);
+            chord(text_hwnd(), VK_B, true, false, true);
+            inspect(|app| assert_eq!(app.font_style().bold, bold));
+            key(text_hwnd(), VK_G, true);
+            inspect(|app| {
+                assert!(app.active.is_none());
+                assert_eq!(app.editor.tool, Tool::Select);
+                assert_eq!(app.editor.marks.len(), 1);
+            });
+            key(main, VK_F5, false);
+            assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+            drag(main, (100, 100), (499, 299));
+            ATTEMPTS.store(7, Ordering::Relaxed);
+            key(main, VK_C, true);
+            inspect(|app| assert!(!app.closing && app.pending.is_none()));
+            key(main, VK_F5, false);
+            assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 9);
+        });
         native_multiline_text_reedit_resize_and_copy_are_separate();
         right_drag_is_zoom_only_and_text_cancellation_keeps_the_original();
         text_input_survives_overlay_focus_changes();
@@ -306,6 +393,10 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool) {
 }
 
 fn modified_key(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool, shift: bool) {
+    chord(hwnd, key, ctrl, shift, false);
+}
+
+fn chord(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool, shift: bool, alt: bool) {
     // 가상 키 상태는 이 비활성 데스크톱의 시험 스레드에만 적용한다.
     let mut old = [0u8; 256];
     unsafe {
@@ -318,12 +409,22 @@ fn modified_key(hwnd: HWND, key: VIRTUAL_KEY, ctrl: bool, shift: bool) {
     if shift {
         state[VK_SHIFT.0 as usize] = 0x80;
     }
+    if alt {
+        state[VK_MENU.0 as usize] = 0x80;
+    }
     unsafe {
         SetKeyboardState(&state).unwrap();
     }
-    send(hwnd, WM_KEYDOWN, key.0 as usize, 0, 0);
     if key == VK_RETURN {
+        send(hwnd, WM_KEYDOWN, key.0 as usize, 0, 0);
         send(hwnd, WM_CHAR, if ctrl { 10 } else { 13 }, 0, 0);
+    } else {
+        dispatch_input(&mut MSG {
+            hwnd,
+            message: WM_KEYDOWN,
+            wParam: WPARAM(key.0 as usize),
+            ..Default::default()
+        });
     }
     send(hwnd, WM_KEYUP, key.0 as usize, 0, 0);
     unsafe {

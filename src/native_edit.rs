@@ -285,6 +285,7 @@ unsafe extern "system" fn edit_proc(
         let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0
             || message == WM_SYSKEYDOWN && lp.0 & (1 << 29) != 0;
         let event = match key {
+            _ if alt => None,
             k if k == VK_RETURN.0 && !ctrl => Some(COMMIT),
             k if k == VK_ESCAPE.0 => Some(CANCEL),
             k if k == VK_TAB.0 && !ctrl => Some(TOGGLE_PANEL),
@@ -297,8 +298,8 @@ unsafe extern "system" fn edit_proc(
             k if ctrl && (k == 0x30 || k == VK_NUMPAD0.0) => Some(RESET_ZOOM),
             _ => None,
         };
-        let newline = key == VK_RETURN.0 && ctrl;
-        let select_all = key == 0x41 && ctrl;
+        let newline = key == VK_RETURN.0 && ctrl && !alt;
+        let select_all = key == 0x41 && ctrl && !alt;
         let close = key == VK_F4.0 && alt;
         if event.is_some() || newline || select_all || close {
             // 반복 WM_KEYDOWN 뒤의 WM_CHAR도 아래에서 소비한다.

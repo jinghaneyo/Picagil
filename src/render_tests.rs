@@ -186,6 +186,29 @@ fn moving_menu_between_displays_keeps_it_reachable_and_allows_cancel() {
 }
 
 #[test]
+fn selection_buttons_fit_beside_portrait_toolbar() {
+    let bounds = Rect::new(0, 0, 720, 1280);
+    let toolbar = Toolbar::new(bounds, 2.0);
+    for (_, r) in toolbar.selection_buttons(bounds, Point::new(300.0, 400.0), 2.0) {
+        assert_eq!(r.intersection(bounds), Some(r));
+        assert_eq!(
+            toolbar.hit(Point::new((r.right - 1) as f64, r.top as f64)),
+            None
+        );
+    }
+}
+
+#[test]
+fn clipboard_error_stays_above_selection_buttons() {
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let toolbar = Toolbar::new(bounds, 1.0);
+    let buttons = toolbar.selection_buttons(bounds, Point::new(800.0, 780.0), 1.0);
+    let top = buttons[0].1.top;
+    let (scale, notice) = toolbar.notice_layout(bounds, Some(top));
+    assert!(notice.bottom * scale < top as f32);
+}
+
+#[test]
 fn clipboard_error_does_not_cover_toolbar_or_close_button() {
     for (bounds, dpi) in [
         (Rect::new(0, 0, 1024, 600), 2.0),
@@ -194,7 +217,7 @@ fn clipboard_error_does_not_cover_toolbar_or_close_button() {
         (Rect::new(0, 0, 1080, 1920), 2.0),
     ] {
         let toolbar = Toolbar::new(bounds, dpi);
-        let (scale, r) = toolbar.notice_layout(bounds);
+        let (scale, r) = toolbar.notice_layout(bounds, None);
         assert!(r.left >= 0.0 && r.top >= 0.0 && r.right > r.left && r.bottom > r.top);
         assert!(r.right * scale <= bounds.width() as f32);
         assert!(r.bottom * scale <= bounds.height() as f32);
@@ -267,7 +290,7 @@ fn preview_shows_toolbar_but_copy_contains_original_pixels_under_it() {
     let preview = offscreen(&g, bounds, |mut surface| {
         surface
             .paint(&g, &tiles, &editor, None, 1.25, |c| {
-                toolbar.paint(c, &g, &editor, bounds, false, &Default::default());
+                toolbar.paint(c, &g, &editor, bounds, &Default::default());
             })
             .unwrap();
     });

@@ -4,6 +4,8 @@ mod dialogs;
 mod native_edit;
 mod overlay;
 mod render;
+mod shortcut_dialog;
+mod shortcuts;
 mod text_box;
 mod toolbar;
 

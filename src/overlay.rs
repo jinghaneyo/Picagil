@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, time::Instant};
 
 use picagil::{
     clipboard::{CopyError, PreparedDib},
@@ -22,8 +22,9 @@ use windows_numerics::Matrix3x2;
 
 use crate::{
     dialogs,
+    live_panel::{self, LIVE_RESULT},
     native_edit::EDIT_EVENT,
-    render::{Graphics, Preview},
+    render::{Graphics, Preview, paint_splash, splash_layout},
     shortcut_dialog,
     shortcuts::Shortcuts,
     text_box::{Grip, MAX_FONT, MIN_FONT, TextDrag},
@@ -36,12 +37,21 @@ use text_session::ActiveText;
 
 const RETRY_TIMER: usize = 1;
 const CARET_TIMER: usize = 2;
+const SPLASH_TIMER: usize = 3;
+const SPLASH_MS: u32 = 1_000;
 const SHOW_SETTINGS: u32 = WM_APP + 11;
 const CLASS: windows::core::PCWSTR = w!("PicagilOverlay");
 
 #[cfg(test)]
 #[path = "overlay_tests.rs"]
 mod tests;
+
+fn capture_live_frame() -> Result<Vec<Tile>, String> {
+    // 숨긴 창이 화면 합성에서 빠진 직후 원본을 한 번만 읽는다.
+    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
+        .map_err(|e| format!("실화면을 준비하지 못했습니다. {e}"))?;
+    picagil::capture::capture_desktop()
+}
 
 type Publish = fn(&mut PreparedDib, HWND) -> Result<(), CopyError>;
 
@@ -73,16 +83,41 @@ struct PendingCopy {
     exit_after_copy: bool,
 }
 
+#[derive(PartialEq, Eq)]
+enum Splash {
+    Pending,
+    Visible { since: Instant, animated: bool },
+    Hidden,
+}
+
+fn splash_animation_enabled() -> bool {
+    let mut enabled = 0i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::from_mut(&mut enabled).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok()
+        && enabled != 0
+}
+
 struct Session {
     // 입력 컨트롤을 부모 창보다 먼저 해제한다.
     active: Option<ActiveText>,
     text_drag: Option<TextDrag>,
     text_style: TextStyle,
     dialog: Option<Action>,
+    record_checks: Option<[bool; 4]>,
+    live: Option<Window>,
+    capture_frame: fn() -> Result<Vec<Tile>, String>,
     shortcuts: Shortcuts,
     custom_colors: [COLORREF; 16],
     monitors: Vec<Monitor>,
     primary: usize,
+    splash: Splash,
     graphics: Graphics,
     tiles: Vec<Tile>,
     editor: Editor,
@@ -162,7 +197,7 @@ fn dispatch_input(message: &mut MSG) {
             let session = cell.borrow();
             let Some(app) = session
                 .as_ref()
-                .filter(|s| !s.closing && s.dialog.is_none())
+                .filter(|s| !s.closing && s.dialog.is_none() && s.live.is_none())
             else {
                 return (false, None);
             };
@@ -301,10 +336,14 @@ impl Session {
             text_drag: None,
             text_style: TextStyle::default(),
             dialog: None,
+            record_checks: None,
+            live: None,
+            capture_frame: capture_live_frame,
             shortcuts: Shortcuts::default(),
             custom_colors: [COLORREF(0xffffff); 16],
             monitors,
             primary,
+            splash: Splash::Pending,
             graphics,
             tiles,
             editor,
@@ -369,6 +408,13 @@ impl Session {
     }
 
     fn hit(&self, p: Point) -> Option<Action> {
+        // 세로 화면에서 시작 안내에 가려진 버튼은 첫 드래그를 가로채지 않는다.
+        if matches!(self.splash, Splash::Visible { .. }) {
+            let m = &self.monitors[self.primary];
+            if splash_layout(m.bounds, m.dpi).0.contains(p) {
+                return None;
+            }
+        }
         self.toolbar.hit(p).or_else(|| {
             self.selection_buttons()?
                 .1
@@ -385,6 +431,20 @@ impl Session {
         let monitor = &mut self.monitors[index];
         let bounds = monitor.bounds;
         let dpi = monitor.dpi;
+        let show_splash = index == self.primary && self.splash != Splash::Hidden;
+        let animated = match self.splash {
+            Splash::Pending if show_splash => splash_animation_enabled(),
+            Splash::Visible { animated, .. } => animated,
+            _ => false,
+        };
+        let progress = match self.splash {
+            Splash::Visible {
+                since,
+                animated: true,
+            } => since.elapsed().as_secs_f32() * 1000.0 / SPLASH_MS as f32,
+            Splash::Pending if animated => 0.0,
+            _ => 0.5,
+        };
         let paint_ui = |canvas: &crate::render::Canvas| {
             if let Some((host, buttons)) = buttons
                 && bounds == host
@@ -408,6 +468,9 @@ impl Session {
                 canvas.transform(Matrix3x2::scale(scale, scale));
                 canvas.panel(r, 10.0, 0x401923, 0.98);
                 canvas.text(notice, r, &self.graphics.label, 0xffe9ec);
+            }
+            if show_splash {
+                paint_splash(canvas, &self.graphics, bounds, dpi, progress);
             }
         };
         if monitor
@@ -433,7 +496,33 @@ impl Session {
                 paint_ui,
             )?;
         }
+        // 첫 프레임을 그린 뒤부터 시간을 재고, 다시 그릴 때는 연장하지 않는다.
+        if show_splash && self.splash == Splash::Pending {
+            let interval = if animated { 20 } else { SPLASH_MS };
+            if unsafe { SetTimer(Some(self.owner()), SPLASH_TIMER, interval, None) } != 0 {
+                self.splash = Splash::Visible {
+                    since: Instant::now(),
+                    animated,
+                };
+            } else {
+                self.dismiss_splash();
+            }
+        }
         Ok(())
+    }
+
+    fn dismiss_splash(&mut self) {
+        if self.splash == Splash::Hidden {
+            return;
+        }
+        let owner = self.owner();
+        unsafe {
+            if matches!(self.splash, Splash::Visible { .. }) {
+                let _ = KillTimer(Some(owner), SPLASH_TIMER);
+            }
+            let _ = InvalidateRect(Some(owner), None, false);
+        }
+        self.splash = Splash::Hidden;
     }
 
     fn release_mouse(&self) {
@@ -525,6 +614,90 @@ impl Session {
             || self.toolbar.pressed.is_some()
     }
 
+    fn enter_live(&mut self) {
+        let panel = match live_panel::create(self.owner(), self.toolbar.bounds) {
+            Ok(hwnd) => Window(hwnd),
+            Err(reason) => {
+                self.notice = Some(reason);
+                self.repaint();
+                return;
+            }
+        };
+        if let Some(active) = &self.active {
+            active.input.complete_ime();
+            self.sync_text();
+        }
+        self.toolbar.hover = None;
+        unsafe {
+            for m in &self.monitors {
+                let _ = ShowWindow(m.window.0, SW_HIDE);
+            }
+            let _ = ShowWindow(panel.0, SW_SHOWNOACTIVATE);
+        }
+        self.live = Some(panel);
+    }
+
+    fn replace_capture(&mut self) -> Result<(), String> {
+        let tiles = (self.capture_frame)()?;
+        if tiles.len() != self.monitors.len()
+            || self
+                .monitors
+                .iter()
+                .any(|m| !tiles.iter().any(|t| t.bounds == m.bounds))
+        {
+            return Err("모니터 구성이 바뀌었습니다. 다시 실행하세요.".into());
+        }
+        // 모든 모니터를 확보한 뒤에만 이전 작업을 새 원본으로 교체한다.
+        self.finish_text(false);
+        let mut editor = Editor::new(tiles.iter().map(|t| t.bounds).collect());
+        editor.style = self.editor.style;
+        self.editor = editor;
+        self.tiles = tiles;
+        for m in &mut self.monitors {
+            m.preview.clear_capture();
+        }
+        self.update_toolbar();
+        Ok(())
+    }
+
+    fn leave_live(&mut self, capture: bool) {
+        let Some(panel) = self.live.take() else {
+            return;
+        };
+        unsafe {
+            let _ = ShowWindow(panel.0, SW_HIDE);
+        }
+        if capture {
+            let still_visible = unsafe {
+                IsWindowVisible(panel.0).as_bool()
+                    || self
+                        .monitors
+                        .iter()
+                        .any(|m| IsWindowVisible(m.window.0).as_bool())
+            };
+            self.notice = if still_visible {
+                Some("캡처 창을 숨길 수 없습니다. 다시 시도하세요.".into())
+            } else {
+                self.replace_capture().err()
+            };
+        }
+        drop(panel);
+        self.show_editor();
+    }
+
+    fn show_editor(&mut self) {
+        unsafe {
+            for m in &self.monitors {
+                let _ = ShowWindow(m.window.0, SW_SHOWNOACTIVATE);
+            }
+            let host = self.toolbar_monitor().window.0;
+            let _ = SetForegroundWindow(host);
+            let _ = SetFocus(Some(host));
+        }
+        self.refocus_text();
+        self.repaint();
+    }
+
     fn toggle_toolbar(&mut self) {
         self.toolbar.visible = !self.toolbar.visible;
         self.toolbar.hover = None;
@@ -532,6 +705,7 @@ impl Session {
     }
 
     fn action(&mut self, action: Action) {
+        self.dismiss_splash();
         if action == Action::Close {
             return self.close();
         }
@@ -539,7 +713,11 @@ impl Session {
             return;
         }
         self.notice = None;
+        if action != Action::Record {
+            self.record_checks = None;
+        }
         match action {
+            Action::Live => return self.enter_live(),
             Action::Tool(tool) => {
                 if tool != Tool::Text {
                     self.finish_text(true);
@@ -552,7 +730,12 @@ impl Session {
                 self.change_font(|s| s.color = rgb)
             }
             Action::Color(rgb) => self.editor.style.color = rgb,
-            Action::Shortcuts | Action::PickColor | Action::Font | Action::Size(0) => {
+            Action::Record
+            | Action::Update
+            | Action::Shortcuts
+            | Action::PickColor
+            | Action::Font
+            | Action::Size(0) => {
                 if let Some(a) = &self.active {
                     a.input.complete_ime();
                     self.sync_text();
@@ -596,7 +779,11 @@ impl Session {
 
     fn key(&mut self, key: u16) {
         if key == VK_ESCAPE.0 {
-            if self.pending.is_some() {
+            if self.record_checks.take().is_some() {
+                self.editor.cancel_drag();
+                self.toolbar.pressed = None;
+                self.toolbar.cancel_move();
+            } else if self.pending.is_some() {
                 self.stop_retry();
             } else if self.interacting() {
                 self.cancel_text_drag();
@@ -684,6 +871,9 @@ impl Session {
 
     fn pointer(&mut self, hwnd: HWND, msg: u32, p: Point, dpi: f32) {
         let hit = self.hit(p);
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+            self.dismiss_splash();
+        }
         match msg {
             WM_RBUTTONDOWN => {
                 if self.interacting()
@@ -763,6 +953,11 @@ impl Session {
                     self.finish_text_drag();
                 } else if self.editor.dragging() {
                     self.editor.finish(p);
+                    if self.record_checks.is_some() && self.editor.copy_rect().is_some() {
+                        self.release_mouse();
+                        self.action(Action::Record);
+                        return;
+                    }
                 }
                 self.release_mouse();
                 self.toolbar.hover = self.hit(p);
@@ -772,7 +967,7 @@ impl Session {
                 {
                     self.action(action);
                 }
-                if !self.closing {
+                if !self.closing && self.live.is_none() {
                     self.refocus_text();
                     self.repaint();
                 }
@@ -784,6 +979,15 @@ impl Session {
     fn handle(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         if self.closing {
             return;
+        }
+        if let Some(panel) = &self.live {
+            if msg == LIVE_RESULT && hwnd == self.owner() && lp.0 == panel.0.0 as isize {
+                self.leave_live(wp.0 == 1);
+                return;
+            }
+            if !matches!(msg, WM_CLOSE | WM_DISPLAYCHANGE) {
+                return;
+            }
         }
         if self.dialog.is_some() && !matches!(msg, WM_PAINT | WM_CLOSE | WM_DISPLAYCHANGE) {
             return;
@@ -804,8 +1008,22 @@ impl Session {
                     Some("모니터 구성이 변경되었습니다. 다시 실행해 화면을 캡처하세요.".into());
                 self.close();
             }
-            WM_KEYDOWN if lp.0 & (1 << 30) == 0 => self.key(wp.0 as u16),
+            WM_KEYDOWN if lp.0 & (1 << 30) == 0 => {
+                self.dismiss_splash();
+                self.key(wp.0 as u16);
+            }
             EDIT_EVENT => self.text_event(lp.0, wp.0),
+            WM_TIMER if wp.0 == SPLASH_TIMER && index == self.primary => {
+                if let Splash::Visible { since, animated } = self.splash {
+                    if !animated || since.elapsed().as_millis() >= u128::from(SPLASH_MS) {
+                        self.dismiss_splash();
+                    } else {
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                    }
+                }
+            }
             WM_TIMER if wp.0 == CARET_TIMER => {
                 if let Some(active) = self.active.as_mut() {
                     let draft = &mut active.draft;
@@ -845,7 +1063,9 @@ impl Session {
             WM_MOUSEWHEEL => {
                 // 휠은 창 내부가 아닌 화면 좌표로 도착한다.
                 let p = mouse_position(lp);
-                if self.hit(p).is_some() || self.interacting() || self.pending.is_some() {
+                let hit = self.hit(p);
+                self.dismiss_splash();
+                if hit.is_some() || self.interacting() || self.pending.is_some() {
                     self.editor.clear_wheel();
                 } else {
                     self.editor.wheel(p, (wp.0 >> 16) as i16 as i32);
@@ -859,6 +1079,85 @@ impl Session {
 }
 
 // 공용 대화상자 자체가 Windows 메시지를 처리하므로 세션 대여를 풀고 창을 연다.
+fn show_recording(hwnd: HWND) {
+    use crate::record_dialog::{self, Choice};
+    let (screens, host, selection, checks) = SESSION.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let app = session.as_mut().unwrap();
+        (
+            app.monitors.iter().map(|m| m.bounds).collect::<Vec<_>>(),
+            app.toolbar.bounds,
+            app.editor.copy_rect(),
+            app.record_checks.take(),
+        )
+    });
+    let choice = record_dialog::choose(hwnd, &screens, host, selection, checks);
+    let mut hidden = false;
+    let outcome = match choice {
+        Ok(Choice::Start(options, path)) => {
+            let ready = SESSION.with(|cell| {
+                let mut session = cell.borrow_mut();
+                let app = session.as_mut().unwrap();
+                if app.closing {
+                    return false;
+                }
+                hidden = true;
+                app.toolbar.hover = None;
+                for m in &app.monitors {
+                    unsafe {
+                        let _ = ShowWindow(m.window.0, SW_HIDE);
+                    }
+                }
+                app.monitors
+                    .iter()
+                    .all(|m| !unsafe { IsWindowVisible(m.window.0) }.as_bool())
+            });
+            if ready {
+                record_dialog::run(host, options, path)
+                    .map(|saved| saved.then(|| "녹화 파일을 저장했습니다.".to_string()))
+            } else {
+                Err("편집 화면을 숨길 수 없습니다.".into())
+            }
+        }
+        Ok(Choice::Pick(checks)) => {
+            SESSION.with(|cell| {
+                let mut session = cell.borrow_mut();
+                let app = session.as_mut().unwrap();
+                app.action(Action::Tool(Tool::Select));
+                app.record_checks = Some(checks);
+            });
+            Ok(Some("녹화 영역을 드래그하세요. Esc · 취소".into()))
+        }
+        Ok(Choice::Cancel) => Ok(None),
+        Err(e) => Err(e),
+    };
+    SESSION.with(|cell| {
+        let mut session = cell.borrow_mut();
+        let app = session.as_mut().unwrap();
+        app.dialog = None;
+        if app.closing {
+            return;
+        }
+        app.notice = outcome.as_ref().ok().cloned().flatten();
+        if hidden {
+            app.show_editor();
+        } else {
+            app.refocus_text();
+            app.repaint();
+        }
+    });
+    if let Err(error) = outcome {
+        unsafe {
+            MessageBoxW(
+                Some(hwnd),
+                &windows::core::HSTRING::from(error),
+                w!("Picagil · 화면 녹화"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+}
+
 fn show_settings(hwnd: HWND) {
     enum Choice {
         Color(u32),
@@ -888,7 +1187,13 @@ fn show_settings(hwnd: HWND) {
     let Some((action, color, style, mut swatches, shortcuts)) = request else {
         return;
     };
-    let chosen = if action == Action::Shortcuts {
+    if action == Action::Record {
+        show_recording(hwnd);
+        return;
+    }
+    let chosen = if action == Action::Update {
+        crate::update::show(hwnd).map(|_| None)
+    } else if action == Action::Shortcuts {
         shortcut_dialog::show(hwnd, shortcuts).map(|v| v.map(Choice::Shortcuts))
     } else if action == Action::PickColor {
         dialogs::color(hwnd, color, &mut swatches).map(|rgb| rgb.map(Choice::Color))
@@ -939,9 +1244,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             show_settings(hwnd);
             return LRESULT(0);
         }
-        WM_PAINT | WM_CLOSE | WM_KEYDOWN | WM_TIMER | WM_CANCELMODE | WM_CAPTURECHANGED
-        | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE
-        | WM_MOUSEWHEEL | WM_DISPLAYCHANGE | EDIT_EVENT => {}
+        LIVE_RESULT | WM_PAINT | WM_CLOSE | WM_KEYDOWN | WM_TIMER | WM_CANCELMODE
+        | WM_CAPTURECHANGED | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
+        | WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_DISPLAYCHANGE | EDIT_EVENT => {}
         WM_SETCURSOR if lp.0 as u16 == HTCLIENT as u16 => {}
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }

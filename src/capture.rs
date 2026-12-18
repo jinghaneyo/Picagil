@@ -128,6 +128,108 @@ impl Drop for CaptureSurface {
     }
 }
 
+/// 같은 메모리 DC를 재사용하며 원본 영역 밖은 검정으로 채운다.
+pub struct FrameCapture {
+    surface: CaptureSurface,
+    bounds: Rect,
+    bits: *mut u8,
+    bytes: usize,
+}
+
+impl FrameCapture {
+    pub fn new(bounds: Rect) -> Result<Self, String> {
+        let source = unsafe { CreateDCW(w!("DISPLAY"), None, None, None) };
+        Self::from_dc(bounds, source)
+    }
+
+    fn from_dc(bounds: Rect, source: HDC) -> Result<Self, String> {
+        let mut surface = CaptureSurface {
+            screen: source,
+            ..Default::default()
+        };
+        if source.is_invalid() {
+            return Err("녹화할 화면을 열 수 없습니다.".into());
+        }
+        let (w, h, _) = dimensions(bounds)?;
+        let (width, height, bytes) = dimensions(Rect::new(0, 0, w + w % 2, h + h % 2))?;
+        surface.memory = unsafe { CreateCompatibleDC(Some(source)) };
+        if surface.memory.is_invalid() {
+            return Err("녹화용 메모리 DC를 만들 수 없습니다.".into());
+        }
+        let bits = create_selected_dib(&mut surface, source, width, height, bytes)?.cast::<u8>();
+        unsafe {
+            ptr::write_bytes(bits, 0, bytes);
+            windows::Win32::Graphics::Gdi::IntersectClipRect(surface.memory, 0, 0, w, h);
+        }
+        Ok(Self {
+            surface,
+            bounds,
+            bits,
+            bytes,
+        })
+    }
+
+    pub fn frame(&mut self, pointer: bool) -> Result<&[u8], String> {
+        let r = self.bounds;
+        let dc = self.surface.memory;
+        unsafe {
+            BitBlt(
+                dc,
+                0,
+                0,
+                r.width(),
+                r.height(),
+                Some(self.surface.screen),
+                r.left,
+                r.top,
+                SRCCOPY | CAPTUREBLT,
+            )
+            .map_err(|e| format!("녹화 화면을 읽지 못했습니다. {e}"))?;
+            if pointer {
+                draw_pointer(dc, r);
+            }
+            if !GdiFlush().as_bool() {
+                return Err("녹화 화면을 동기화하지 못했습니다.".into());
+            }
+            Ok(std::slice::from_raw_parts(self.bits, self.bytes))
+        }
+    }
+}
+
+fn draw_pointer(dc: HDC, r: Rect) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let mut cursor = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetCursorInfo(&mut cursor).is_err() || cursor.flags != CURSOR_SHOWING {
+            return;
+        }
+        let icon = HICON(cursor.hCursor.0);
+        let mut info = ICONINFO::default();
+        if GetIconInfo(icon, &mut info).is_err() {
+            return;
+        }
+        let _ = DrawIconEx(
+            dc,
+            cursor.ptScreenPos.x - r.left - info.xHotspot as i32,
+            cursor.ptScreenPos.y - r.top - info.yHotspot as i32,
+            icon,
+            0,
+            0,
+            0,
+            None,
+            DI_NORMAL,
+        );
+        for bitmap in [info.hbmMask, info.hbmColor] {
+            if !bitmap.is_invalid() {
+                let _ = DeleteObject(bitmap.into());
+            }
+        }
+    }
+}
+
 fn capture_monitor(bounds: Rect) -> Result<Vec<u8>, String> {
     capture_from(bounds, |surface| {
         surface.screen = unsafe { CreateDCW(w!("DISPLAY"), None, None, None) };
@@ -268,6 +370,18 @@ mod tests {
         for (pixel, expected) in captured.chunks_exact(4).zip(expected_bgr) {
             assert_eq!(&pixel[..3], expected);
         }
+        // 홀수 크기 영역을 반복해서 읽을 때 인접 픽셀이 패딩에 섞이지 않아야 한다.
+        let dc = std::mem::take(&mut source_surface.memory);
+        let mut video = FrameCapture::from_dc(Rect::new(1, 1, 4, 4), dc).unwrap();
+        for _ in 0..2 {
+            let image = video.frame(false).unwrap();
+            assert_eq!(image.len(), 4 * 4 * 4);
+            assert_eq!(&image[..3], &[11, 41, 76]);
+            assert_eq!(&image[40..43], &[13, 43, 88]);
+            assert_eq!(&image[12..16], &[0; 4]);
+            assert_eq!(&image[48..], &[0; 16]);
+        }
+        source_surface.memory = std::mem::take(&mut video.surface.screen);
     }
 
     #[test]

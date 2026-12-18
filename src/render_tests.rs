@@ -108,24 +108,41 @@ fn right_menu_scales_and_top_center_stays_available_for_drawing() {
         (Rect::new(-1920, -200, 0, 880), 1.5),
         (Rect::new(0, 0, 1024, 600), 2.0),
     ] {
-        let mut toolbar = Toolbar::new(bounds, dpi);
         let top = Point::new((bounds.left + bounds.width() / 2) as f64, bounds.top as f64);
-        for i in 0..84 {
-            assert_eq!(toolbar.hit(Point::new(top.x, top.y + i as f64)), None);
-        }
-        let mut close = None;
-        let mut copy = None;
-        for y in bounds.top..bounds.bottom {
-            let p = Point::new((bounds.right - 114) as f64, y as f64);
-            match toolbar.hit(p) {
-                Some(Action::Close) => close = Some(p),
-                Some(Action::Copy) => copy = Some(p),
-                _ => {}
+        for (text_mode, editing) in [(false, false), (true, false), (true, true)] {
+            let mut toolbar = Toolbar::new(bounds, dpi);
+            toolbar.update(bounds, dpi, text_mode, editing);
+            for i in 0..84 {
+                assert_eq!(toolbar.hit(Point::new(top.x, top.y + i as f64)), None);
             }
+            let mut live = None;
+            let mut record = None;
+            let mut close = None;
+            let mut copy = None;
+            for y in bounds.top..bounds.bottom {
+                for x in (bounds.left..bounds.right).step_by(4) {
+                    let p = Point::new(x as f64, y as f64);
+                    match toolbar.hit(p) {
+                        Some(Action::Live) => live = Some(p),
+                        Some(Action::Record) => record = Some(p),
+                        Some(Action::Close) => close = Some(p),
+                        Some(Action::Copy | Action::FinishText) => copy = Some(p),
+                        _ => {}
+                    }
+                }
+            }
+            let (live, close, copy) = (live.unwrap(), close.unwrap(), copy.unwrap());
+            let record = record.unwrap();
+            assert!(live.x < record.x && record.x < close.x);
+            assert_eq!(live.y, close.y);
+            assert!(live.y > copy.y);
+            let editor = Editor::new(vec![bounds]);
+            assert!(toolbar.enabled(Action::Live, &editor));
+            assert!(toolbar.enabled(Action::Close, &editor));
+            toolbar.visible = false;
+            assert_eq!(toolbar.hit(live), None);
+            assert_eq!(toolbar.hit(close), None);
         }
-        assert!(close.unwrap().y > copy.unwrap().y);
-        toolbar.visible = false;
-        assert_eq!(toolbar.hit(close.unwrap()), None);
     }
 }
 
@@ -134,23 +151,29 @@ fn menu_background_drags_and_buttons_keep_their_actions() {
     let bounds = Rect::new(0, 0, 1280, 800);
     let mut menu = Toolbar::new(bounds, 1.0);
     // 제목, 배율 버튼, 사각형 버튼, 메뉴 안쪽의 왼쪽 여백.
-    let title = Point::new(1145.0, 144.0);
-    let margin = Point::new(1087.0, 210.0);
+    for x in [1081.0, 1172.0, 1263.0] {
+        assert_eq!(menu.hit(Point::new(x, 119.0)), Some(Action::MoveToolbar));
+    }
+    let title = Point::new(1145.0, 158.0);
+    let margin = Point::new(1087.0, 224.0);
     assert_eq!(menu.hit(title), Some(Action::MoveToolbar));
     assert_eq!(menu.hit(margin), Some(Action::MoveToolbar));
-    assert_eq!(menu.hit(Point::new(1223., 144.)), Some(Action::ResetZoom));
+    assert_eq!(menu.hit(Point::new(1223., 158.)), Some(Action::ResetZoom));
     assert_eq!(
-        menu.hit(Point::new(1130., 210.)),
+        menu.hit(Point::new(1130., 224.)),
         Some(Action::Tool(Tool::Rectangle))
     );
     menu.begin_move(margin);
-    menu.move_to(Point::new(30., 210.), bounds, 1.);
+    menu.move_to(Point::new(30., 224.), bounds, 1.);
     menu.end_move();
     assert_eq!(menu.hit(title), None);
-    assert_eq!(menu.hit(Point::new(88., 144.)), Some(Action::MoveToolbar));
-    assert_eq!(menu.hit(Point::new(166., 144.)), Some(Action::ResetZoom));
+    for x in [24.0, 115.0, 206.0] {
+        assert_eq!(menu.hit(Point::new(x, 119.0)), Some(Action::MoveToolbar));
+    }
+    assert_eq!(menu.hit(Point::new(88., 158.)), Some(Action::MoveToolbar));
+    assert_eq!(menu.hit(Point::new(166., 158.)), Some(Action::ResetZoom));
     assert_eq!(
-        menu.hit(Point::new(73., 210.)),
+        menu.hit(Point::new(73., 224.)),
         Some(Action::Tool(Tool::Rectangle))
     );
 }
@@ -160,7 +183,7 @@ fn moving_menu_between_displays_keeps_it_reachable_and_allows_cancel() {
     let first = Rect::new(0, 0, 1280, 800);
     let second = Rect::new(-960, -80, 0, 520);
     let mut menu = Toolbar::new(first, 1.);
-    let start = Point::new(1145., 144.);
+    let start = Point::new(1145., 158.);
     menu.begin_move(start);
     menu.move_to(Point::new(-959., -79.), second, 2.);
     assert_eq!(menu.bounds, second);
@@ -172,17 +195,18 @@ fn moving_menu_between_displays_keeps_it_reachable_and_allows_cancel() {
     menu.move_to(Point::new(-1., 519.), second, 2.);
     menu.end_move();
     menu.update(second, 2., true, true);
-    let mut found = (false, false);
+    let mut found = (false, false, false);
     for y in second.top..second.bottom {
         for x in (second.left..second.right).step_by(6) {
             match menu.hit(Point::new(x as f64, y as f64)) {
                 Some(Action::MoveToolbar) => found.0 = true,
-                Some(Action::Close) => found.1 = true,
+                Some(Action::Live) => found.1 = true,
+                Some(Action::Close) => found.2 = true,
                 _ => {}
             }
         }
     }
-    assert_eq!(found, (true, true));
+    assert_eq!(found, (true, true, true));
 }
 
 #[test]
@@ -297,9 +321,9 @@ fn preview_shows_toolbar_but_copy_contains_original_pixels_under_it() {
     let image = g
         .compose(&tiles, &editor.marks, editor.copy_rect().unwrap())
         .unwrap();
-    assert_eq!(toolbar.hit(Point::new(1145.0, 603.0)), Some(Action::Copy));
-    assert_ne!(at(&preview, 1145, 603), at(&image, 1145, 603));
-    assert_eq!(at(&image, 1145, 603), [255, 253, 252, 255]);
+    assert_eq!(toolbar.hit(Point::new(1145.0, 620.0)), Some(Action::Copy));
+    assert_ne!(at(&preview, 1145, 620), at(&image, 1145, 620));
+    assert_eq!(at(&image, 1145, 620), [255, 253, 252, 255]);
     assert_eq!(at(&image, 0, 0), [255, 253, 252, 255]);
     assert_eq!(at(&preview, 300, 250), at(&image, 300, 250));
     assert_eq!(at(&image, 300, 250), [70, 63, 244, 255]);
@@ -431,4 +455,72 @@ fn text_draft_replaces_existing_preview_without_duplicate_glyphs() {
         .compose(&tiles, &editor.marks, Rect::new(106, 76, 390, 158))
         .unwrap();
     assert!(original.pixels.iter().any(|&p| p < 230));
+}
+
+#[test]
+fn startup_guide_is_centered_in_preview_only() {
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(-1024, -120, 0, 600);
+    let tiles = [solid(bounds, [246, 240, 235, 0])];
+    let editor = Editor::new(vec![bounds]);
+    let toolbar = Toolbar::new(bounds, 1.0);
+    let frame = |t| {
+        offscreen(&g, bounds, |mut surface| {
+            surface
+                .paint(&g, &tiles, &editor, None, 1.0, |c| {
+                    toolbar.paint(c, &g, &editor, bounds, &Default::default());
+                    paint_splash(c, &g, bounds, 1.0, t);
+                })
+                .unwrap();
+        })
+    };
+    let preview = frame(0.5);
+    let (rect, _) = splash_layout(bounds, 1.0);
+    assert_eq!((rect.width(), rect.height()), (420, 167));
+    let small = Rect::new(-240, 0, 0, 130);
+    let fitted = splash_layout(small, 2.0).0;
+    assert_eq!(fitted.intersection(small), Some(fitted));
+    let output = g.compose(&tiles, &editor.marks, bounds).unwrap();
+    assert_ne!(at(&frame(0.0), 330, 360), at(&preview, 330, 360));
+    assert_eq!(at(&frame(1.0), 512, 360), at(&output, 512, 360));
+    assert_eq!(at(&output, 512, 360), [246, 240, 235, 255]);
+    for x in [330, 694] {
+        assert_ne!(at(&preview, x, 360), at(&output, x, 360));
+    }
+    for (x, y) in [(275, 360), (749, 360), (512, 250), (512, 470)] {
+        assert_eq!(at(&preview, x, y), at(&output, x, y));
+    }
+}
+
+#[test]
+fn recapture_replaces_cached_pixels_at_the_same_coordinates() {
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(0, 0, 128, 96);
+    let editor = Editor::new(vec![bounds]);
+    let output = offscreen(&g, bounds, |mut surface| {
+        surface
+            .paint(
+                &g,
+                &[solid(bounds, [12, 23, 34, 0])],
+                &editor,
+                None,
+                1.0,
+                |_| {},
+            )
+            .unwrap();
+        surface.clear_capture();
+        surface
+            .paint(
+                &g,
+                &[solid(bounds, [76, 87, 98, 0])],
+                &editor,
+                None,
+                1.0,
+                |_| {},
+            )
+            .unwrap();
+    });
+    assert_eq!(at(&output, 64, 48), [76, 87, 98, 255]);
 }

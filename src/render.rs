@@ -67,6 +67,8 @@ pub struct Graphics {
     pub heading: IDWriteTextFormat,
     pub label: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
+    splash_heading: IDWriteTextFormat,
+    splash_title_width: f32,
 }
 
 impl Graphics {
@@ -89,6 +91,11 @@ impl Graphics {
                 format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
                 Ok(format)
             };
+            let splash_heading = font(28.0, DWRITE_FONT_WEIGHT_BOLD)?;
+            let title: Vec<u16> = "Picagil".encode_utf16().collect();
+            let layout = text.CreateTextLayout(&title, &splash_heading, 292.0, 44.0)?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics)?;
             Ok(Self {
                 round: factory.CreateStrokeStyle(
                     &D2D1_STROKE_STYLE_PROPERTIES {
@@ -104,6 +111,8 @@ impl Graphics {
                 heading: font(16.0, DWRITE_FONT_WEIGHT_BOLD)?,
                 label: font(13.0, DWRITE_FONT_WEIGHT_BOLD)?,
                 small: font(11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+                splash_heading,
+                splash_title_width: metrics.width.ceil(),
                 dwrite: text,
             })
         }
@@ -153,6 +162,108 @@ impl Graphics {
     }
 }
 
+pub fn splash_layout(bounds: Rect, dpi: f32) -> (Rect, f32) {
+    let scale = (dpi * 1.44)
+        .min(bounds.width() as f32 / 316.0)
+        .min(bounds.height() as f32 / 140.0);
+    let width = (292.0 * scale).round() as i32;
+    let height = (116.0 * scale).round() as i32;
+    let left = bounds.left + (bounds.width() - width) / 2;
+    let top = bounds.top + (bounds.height() - height) / 2;
+    (Rect::new(left, top, left + width, top + height), scale)
+}
+
+pub fn paint_splash(c: &Canvas, g: &Graphics, bounds: Rect, dpi: f32, progress: f32) {
+    let (rect, scale) = splash_layout(bounds, dpi);
+    let ease = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let entering = 1.0 - ease(progress / 0.26);
+    let leaving = ease((progress - 0.82) / 0.18);
+    let zoom = 1.0 - 0.065 * entering - 0.025 * leaving;
+    let opacity = (1.0 - 0.35 * entering) * (1.0 - leaving);
+    // 공유 브러시의 색상과 별도로 시작 안내에만 투명도를 적용한다.
+    unsafe {
+        c.brush.SetOpacity(opacity);
+    }
+    let scale = scale * zoom;
+    c.transform(Matrix3x2 {
+        M11: scale,
+        M22: scale,
+        M31: (rect.left - bounds.left) as f32 + (rect.width() as f32 - 292.0 * scale) * 0.5,
+        M32: (rect.top - bounds.top) as f32 + (rect.height() as f32 - 116.0 * scale) * 0.5,
+        ..Default::default()
+    });
+    for n in 1..=8 {
+        let spread = n as f32 * 1.25;
+        c.panel(
+            area(
+                -spread,
+                2.0 - spread,
+                292.0 + spread * 2.0,
+                116.0 + spread * 2.0,
+            ),
+            16.0 + spread,
+            0x050814,
+            0.027,
+        );
+    }
+    let panel = area(0.0, 0.0, 292.0, 116.0);
+    c.panel(panel, 16.0, 0x191f2a, 1.0);
+    c.border(panel, 16.0, 0x414c5e, 1.0);
+    let logo_x = (292.0 - 28.0 - 12.0 - g.splash_title_width) / 2.0 + 14.0;
+    let logo_y = 43.0;
+    let mint = 0x65e8cc;
+    for i in [-1.0, 1.0] {
+        for j in [-1.0, 1.0] {
+            let spread = 5.0 * entering;
+            let corner = (logo_x + (12.25 + spread) * i, logo_y + (12.25 + spread) * j);
+            c.line(
+                (logo_x + (4.375 + spread) * i, corner.1),
+                (logo_x + (14.0 + spread) * i, corner.1),
+                mint,
+                2.8,
+            );
+            c.line(
+                (corner.0, logo_y + (4.375 + spread) * j),
+                (corner.0, logo_y + (14.0 + spread) * j),
+                mint,
+                2.8,
+            );
+        }
+    }
+    c.line(
+        (logo_x - 5.25, logo_y + 5.25),
+        (logo_x + 5.25, logo_y - 5.25),
+        mint,
+        4.0,
+    );
+    c.text(
+        "Picagil",
+        area(logo_x + 26.0, 21.0, g.splash_title_width, 44.0),
+        &g.splash_heading,
+        0xf5f7fa,
+    );
+    c.text(
+        "드래그해서 영역을 선택하세요",
+        area(16.0, 72.0, 260.0, 24.0),
+        &g.label,
+        0xd5deeb,
+    );
+    let length = 8.0 + 42.0 * ease((progress - 0.1) / 0.36);
+    c.panel(
+        area((292.0 - length) * 0.5, 103.0, length, 2.5),
+        1.25,
+        mint,
+        1.0,
+    );
+    unsafe {
+        c.brush.SetOpacity(1.0);
+    }
+    c.transform(Matrix3x2::identity());
+}
+
 fn crop(tiles: &[Tile], selection: Rect) -> Result<Image> {
     let width = selection.width() as u32;
     let height = selection.height() as u32;
@@ -190,6 +301,59 @@ fn crop(tiles: &[Tile], selection: Rect) -> Result<Image> {
         height,
         pixels,
     })
+}
+
+pub struct PopupCanvas {
+    graphics: Graphics,
+    dc: ID2D1DCRenderTarget,
+    canvas: Canvas,
+}
+
+impl PopupCanvas {
+    pub fn new() -> Result<Self> {
+        let graphics = Graphics::new()?;
+        // 팝업 전용 서식은 옵션과 타이머를 같은 왼쪽 기준선에 맞춘다.
+        unsafe {
+            graphics
+                .heading
+                .SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+        }
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            pixelFormat: pixel_format(D2D1_ALPHA_MODE_IGNORE),
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        let dc = unsafe { graphics.factory.CreateDCRenderTarget(&props)? };
+        let canvas = Canvas::new(dc.cast()?)?;
+        Ok(Self {
+            graphics,
+            dc,
+            canvas,
+        })
+    }
+
+    pub fn paint(
+        &self,
+        hdc: windows::Win32::Graphics::Gdi::HDC,
+        rect: &windows::Win32::Foundation::RECT,
+        scale: f32,
+        paint: impl FnOnce(&Canvas, &Graphics),
+    ) -> Result<()> {
+        unsafe {
+            self.dc.BindDC(hdc, rect)?;
+        }
+        self.canvas.draw(|c| {
+            c.transform(Matrix3x2 {
+                M11: scale,
+                M22: scale,
+                ..Default::default()
+            });
+            paint(c, &self.graphics);
+            Ok(())
+        })
+    }
 }
 
 pub struct Canvas {
@@ -385,6 +549,10 @@ impl Preview {
             cache: Vec::new(),
             bounds,
         })
+    }
+
+    pub fn clear_capture(&mut self) {
+        self.cache.clear();
     }
 
     pub fn paint(

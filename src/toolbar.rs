@@ -11,21 +11,23 @@ use crate::{
 
 const WIDTH: f32 = 184.0;
 const HEIGHT: f32 = 562.0;
+const CAPTION_HEIGHT: f32 = 28.0;
 const TEXT_EXTRA: f32 = 128.0;
-const PANEL: u32 = 0x191f2a;
-const SURFACE: u32 = 0x252e3b;
-const HOVER: u32 = 0x354152;
-const TEXT: u32 = 0xf5f7fa;
-const SUBTLE: u32 = 0xadb9ca;
-const MINT: u32 = 0x65e8cc;
-const ACTIVE: u32 = 0x193e3e;
-const INK: u32 = 0x0d2524;
+pub(crate) const PANEL: u32 = 0x191f2a;
+pub(crate) const SURFACE: u32 = 0x252e3b;
+pub(crate) const HOVER: u32 = 0x354152;
+pub(crate) const TEXT: u32 = 0xf5f7fa;
+pub(crate) const SUBTLE: u32 = 0xadb9ca;
+pub(crate) const MINT: u32 = 0x65e8cc;
+pub(crate) const ACTIVE: u32 = 0x193e3e;
+pub(crate) const INK: u32 = 0x0d2524;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     MoveToolbar,
     ResetZoom,
     Shortcuts,
+    Update,
     Tool(Tool),
     Color(u32),
     PickColor,
@@ -43,6 +45,8 @@ pub enum Action {
     Copy,
     SelectionCopyAndExit,
     CopyOnly,
+    Live,
+    Record,
     Close,
 }
 
@@ -181,7 +185,7 @@ impl Toolbar {
 
     fn layout(bounds: Rect, dpi: f32, text_mode: bool, editing: bool) -> Self {
         let extra = if text_mode { TEXT_EXTRA } else { 0.0 };
-        let height = HEIGHT + extra;
+        let height = HEIGHT + extra + CAPTION_HEIGHT;
         let scale = Self::fit_scale(bounds, dpi, height);
         let origin = Point::new(
             (bounds.right as f64 - (WIDTH + 16.0) as f64 * scale as f64).round(),
@@ -263,8 +267,17 @@ impl Toolbar {
         } else {
             buttons.push((Action::Copy, area(14.0, 433.0 + extra, 156.0, 44.0)));
         }
-        buttons.push((Action::Shortcuts, area(86.0, height - 35.0, 84.0, 27.0)));
-        buttons.push((Action::Close, area(14.0, 485.0 + extra, 156.0, 36.0)));
+        buttons.push((
+            Action::Update,
+            area(14.0, height - CAPTION_HEIGHT - 35.0, 68.0, 27.0),
+        ));
+        buttons.push((
+            Action::Shortcuts,
+            area(86.0, height - CAPTION_HEIGHT - 35.0, 84.0, 27.0),
+        ));
+        buttons.push((Action::Live, area(14.0, 485.0 + extra, 54.0, 36.0)));
+        buttons.push((Action::Record, area(72.0, 485.0 + extra, 50.0, 36.0)));
+        buttons.push((Action::Close, area(126.0, 485.0 + extra, 44.0, 36.0)));
         Self {
             origin,
             scale,
@@ -405,6 +418,7 @@ impl Toolbar {
         if !(0.0..WIDTH).contains(&x) || !(0.0..self.height).contains(&y) {
             return None;
         }
+        let y = y - CAPTION_HEIGHT;
         // 배율과 도구 버튼을 우선하고 제목줄과 나머지 빈 공간은 모두 이동에 쓴다.
         Some(
             self.buttons
@@ -451,28 +465,38 @@ impl Toolbar {
         c.border(panel, 18.0, 0x414c5e, 1.0);
         let moving = self.move_state.is_some();
         let on_grip = moving || self.hover == Some(Action::MoveToolbar);
-        if on_grip {
-            c.panel(area(9.0, 9.0, 105.0, 34.0), 9.0, ACTIVE, 1.0);
-            c.text(
-                if moving {
-                    "이동 중"
-                } else {
-                    "끌어 이동"
-                },
-                area(38.0, 9.0, 63.0, 34.0),
-                &g.label,
-                MINT,
-            );
-        } else {
-            c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
-        }
-        logo(c);
+        c.panel(
+            area(1.0, 1.0, WIDTH - 2.0, CAPTION_HEIGHT - 1.0),
+            13.0,
+            if on_grip { ACTIVE } else { SURFACE },
+            1.0,
+        );
+        c.text(
+            if moving {
+                "Esc · 취소"
+            } else {
+                "끌어 이동"
+            },
+            area(58.0, 1.0, 68.0, CAPTION_HEIGHT - 1.0),
+            &g.label,
+            MINT,
+        );
         let grip_color = if on_grip { MINT } else { SUBTLE };
-        for x in [104.0, 109.0] {
-            for y in [21.0, 26.0, 31.0] {
+        for x in [38.0, 43.0, 141.0, 146.0] {
+            for y in [9.0, 14.0, 19.0] {
                 c.dot(x, y, 1.2, grip_color);
             }
         }
+        c.fill(area(10.0, CAPTION_HEIGHT, WIDTH - 20.0, 1.0), 0x303948, 1.0);
+        c.transform(Matrix3x2 {
+            M11: self.scale,
+            M22: self.scale,
+            M31: (self.origin.x - bounds.left as f64) as f32,
+            M32: (self.origin.y - bounds.top as f64) as f32 + CAPTION_HEIGHT * self.scale,
+            ..Default::default()
+        });
+        c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
+        logo(c);
         c.fill(area(14.0, 51.0, 156.0, 1.0), 0x303948, 1.0);
         let active_color = if self.text_mode {
             style.color
@@ -574,6 +598,7 @@ impl Toolbar {
                 c.border(r, 8.0, MINT, 1.25);
             }
             match action {
+                Action::Update => c.text("업데이트", r, &g.small, MINT),
                 Action::Shortcuts => {
                     c.text("단축키 설정", r, &g.small, if hover { MINT } else { TEXT })
                 }
@@ -707,26 +732,12 @@ impl Toolbar {
                     c.text("복사 후 종료", area(45.0, r.top, 83.0, 44.0), &g.label, ink);
                     c.text("Enter", area(124.0, r.top, 41.0, 44.0), &g.small, ink);
                 }
-                Action::Close => {
-                    let fg = if hover { 0xff999e } else { TEXT };
-                    c.line((29.0, cy - 5.0), (39.0, cy + 5.0), fg, 1.9);
-                    c.line((39.0, cy - 5.0), (29.0, cy + 5.0), fg, 1.9);
-                    c.text("닫기", area(47.0, r.top, 40.0, 36.0), &g.label, fg);
-                    c.text("Alt+F4", area(114.0, r.top, 51.0, 36.0), &g.small, SUBTLE);
-                }
+                Action::Live => c.text("실화면", r, &g.label, fg),
+                Action::Record => c.text("녹화", r, &g.label, 0xff999e),
+                Action::Close => c.text("닫기", r, &g.label, fg),
                 Action::MoveToolbar | Action::Color(_) | Action::PickColor => {}
             }
         }
-        c.text(
-            if moving {
-                "Esc · 취소"
-            } else {
-                "Tab · 숨기기"
-            },
-            area(9.0, self.height - 35.0, 74.0, 27.0),
-            &g.small,
-            SUBTLE,
-        );
         c.transform(Matrix3x2::identity());
     }
 }

@@ -69,7 +69,8 @@ fn scenario(test: impl FnOnce(HWND, HWND)) {
             pixels: vec![230; (bounds.width() * bounds.height() * 4) as usize],
         })
         .collect();
-    let session = Session::new(tiles, busy_then_success).unwrap();
+    let mut session = Session::new(tiles, busy_then_success).unwrap();
+    session.capture_frame = || Err("시험용 캡처 실패".into());
     let main = session.owner();
     let other = session.monitors[1 - session.primary].window.0;
     SESSION.with(|s| s.replace(Some(session)));
@@ -170,6 +171,54 @@ fn on_inactive_desktop(run: fn()) {
 #[test]
 fn native_window_input_and_shutdown_on_an_inactive_desktop() {
     on_inactive_desktop(|| {
+        scenario(|main, other| {
+            inspect(|app| assert!(matches!(app.splash, Splash::Visible { .. })));
+            send(other, WM_TIMER, SPLASH_TIMER, 0, 0);
+            send(main, WM_MOUSEMOVE, 0, 640, 400);
+            inspect(|app| assert!(matches!(app.splash, Splash::Visible { .. })));
+            let start = std::time::Instant::now();
+            while SESSION.with(|s| s.borrow().as_ref().unwrap().splash != Splash::Hidden) {
+                assert!(
+                    start.elapsed().as_secs() < 4,
+                    "시작 안내 타이머가 도착하지 않았습니다."
+                );
+                let mut timer = MSG::default();
+                if unsafe { PeekMessageW(&mut timer, Some(main), WM_TIMER, WM_TIMER, PM_REMOVE) }
+                    .as_bool()
+                {
+                    assert_eq!(timer.wParam.0, SPLASH_TIMER);
+                    dispatch_input(&mut timer);
+                    unsafe {
+                        let _ = UpdateWindow(main);
+                    }
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            inspect(|app| assert!(app.splash == Splash::Hidden && !app.closing));
+            send(main, WM_CLOSE, 0, 0, 0);
+        });
+        scenario(|main, _| {
+            // 안내 바로 아래에 도구막대가 겹치는 배치를 재현한다.
+            let grip = button(main, Action::MoveToolbar);
+            SESSION.with(|s| {
+                let mut session = s.borrow_mut();
+                let app = session.as_mut().unwrap();
+                app.toolbar
+                    .begin_move(Point::new(grip.0 as f64, grip.1 as f64));
+                app.move_toolbar(Point::new(720.0, 160.0));
+                app.toolbar.end_move();
+                let center = Point::new(640.0, 400.0);
+                assert!(app.toolbar.hit(center).is_some());
+                assert_eq!(app.hit(center), None);
+            });
+            drag(main, (640, 400), (770, 510));
+            inspect(|app| {
+                assert!(app.splash == Splash::Hidden);
+                assert_eq!(app.editor.copy_rect(), Some(Rect::new(640, 400, 771, 511)));
+            });
+            send(main, WM_CLOSE, 0, 0, 0);
+        });
         scenario(|main, _| {
             send(main, WM_KEYDOWN, VK_RETURN.0 as usize, 0, 0);
             click_tool(main, Action::Tool(Tool::Rectangle));
@@ -265,7 +314,10 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
         });
         scenario(|main, _| {
             modified_key(main, VK_E, false, true);
-            inspect(|app| assert_eq!(app.editor.tool, Tool::Ellipse));
+            inspect(|app| {
+                assert!(app.splash == Splash::Hidden);
+                assert_eq!(app.editor.tool, Tool::Ellipse);
+            });
             modified_key(main, VK_R, false, true);
             inspect(|app| assert_eq!(app.editor.tool, Tool::Rectangle));
             key(main, VK_R, true);
@@ -301,7 +353,9 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 9);
         });
         scenario(|main, _| {
+            let update = button(main, Action::Update);
             let settings = button(main, Action::Shortcuts);
+            assert!(update.0 < settings.0);
             inspect(|app| {
                 assert_eq!(
                     app.hit(Point::new(settings.0 as f64, settings.1 as f64)),
@@ -350,6 +404,8 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             key(main, VK_F5, false);
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 9);
         });
+        live_capture_and_return();
+        recording_area_returns_to_settings();
         native_multiline_text_reedit_resize_and_copy_are_separate();
         right_drag_is_zoom_only_and_text_cancellation_keeps_the_original();
         text_input_survives_overlay_focus_changes();
@@ -605,6 +661,118 @@ fn click_tool(hwnd: HWND, action: Action) {
     let p = button(hwnd, action);
     drag(hwnd, p, p);
     pump_text();
+}
+
+fn live_panel_button(main: HWND, id: i32) {
+    click_tool(main, Action::Live);
+    let panel = SESSION.with(|s| {
+        let session = s.borrow();
+        let app = session.as_ref().unwrap();
+        assert!(
+            app.monitors
+                .iter()
+                .all(|m| !unsafe { IsWindowVisible(m.window.0) }.as_bool()),
+            "{:?}",
+            app.notice
+        );
+        app.live.as_ref().unwrap().0
+    });
+    unsafe {
+        assert!(IsWindowVisible(panel).as_bool());
+        let button = GetDlgItem(Some(panel), id).unwrap();
+        SendMessageW(button, BM_CLICK, None, None);
+        let mut response = MSG::default();
+        assert!(
+            PeekMessageW(
+                &mut response,
+                Some(main),
+                LIVE_RESULT,
+                LIVE_RESULT,
+                PM_REMOVE
+            )
+            .as_bool()
+        );
+        dispatch_input(&mut response);
+        assert!(!IsWindow(Some(panel)).as_bool());
+        assert!(IsWindowVisible(main).as_bool());
+        let _ = UpdateWindow(main);
+    }
+    inspect(|app| assert!(app.live.is_none() && !app.closing));
+}
+
+fn recording_area_returns_to_settings() {
+    scenario(|main, _| {
+        let host = Rect::new(0, 0, 1280, 800);
+        crate::record_dialog::probe(main, host, None).unwrap();
+        SESSION.with(|s| {
+            let mut session = s.borrow_mut();
+            let app = session.as_mut().unwrap();
+            app.action(Action::Tool(Tool::Select));
+            app.record_checks = Some([false, false, true, false]);
+        });
+        drag(main, (100, 100), (300, 204));
+        inspect(|app| {
+            assert_eq!(app.record_checks, Some([false, false, true, false]));
+            assert_eq!(app.dialog, Some(Action::Record));
+            assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 100, 301, 205)));
+        });
+        let mut message = MSG::default();
+        assert!(
+            unsafe { PeekMessageW(&mut message, None, SHOW_SETTINGS, SHOW_SETTINGS, PM_REMOVE) }
+                .as_bool()
+        );
+        crate::record_dialog::probe(main, host, Some(Rect::new(100, 100, 301, 205))).unwrap();
+        send(main, WM_CLOSE, 0, 0, 0);
+    });
+}
+
+fn live_capture_and_return() {
+    scenario(|main, _| {
+        key(main, VK_T, false);
+        drag(main, (100, 120), (450, 240));
+        type_text("보존할 글자");
+        live_panel_button(main, IDCANCEL.0);
+        inspect(|app| {
+            assert!(app.notice.is_none());
+            assert_eq!(app.active.as_ref().unwrap().draft.value.text, "보존할 글자");
+        });
+        key(text_hwnd(), VK_RETURN, false);
+        key(main, VK_S, false);
+        drag(main, (50, 60), (460, 250));
+        send(main, WM_MOUSEWHEEL, 360 << 16, 100, 60);
+        live_panel_button(main, IDOK.0);
+        inspect(|app| {
+            assert_eq!(app.notice.as_deref(), Some("시험용 캡처 실패"));
+            assert_eq!(text_at(app, 0).text, "보존할 글자");
+            assert_eq!(app.editor.copy_rect(), Some(Rect::new(50, 60, 461, 251)));
+            assert_eq!(app.editor.view.zoom(), 2.0);
+            assert_eq!(app.tiles[0].pixels[0], 230);
+        });
+        SESSION.with(|s| {
+            s.borrow_mut().as_mut().unwrap().capture_frame = || {
+                Ok([Rect::new(-640, 0, 0, 800), Rect::new(0, 0, 1280, 800)]
+                    .into_iter()
+                    .map(|bounds| Tile {
+                        bounds,
+                        pixels: vec![75; (bounds.width() * bounds.height() * 4) as usize],
+                    })
+                    .collect())
+            };
+        });
+        live_panel_button(main, IDOK.0);
+        inspect(|app| {
+            assert!(app.notice.is_none() && app.splash == Splash::Hidden);
+            assert_eq!(app.editor.view.zoom(), 1.0);
+            assert_eq!(app.editor.tool, Tool::Select);
+            assert!(app.editor.marks.is_empty() && app.editor.copy_rect().is_none());
+            assert!(!app.editor.can_undo() && !app.editor.can_redo());
+            assert_eq!(app.tiles[0].pixels[0], 75);
+        });
+        drag(main, (100, 60), (400, 236));
+        inspect(|app| assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 60, 401, 237))));
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+        click_tool(main, Action::Close);
+    });
 }
 
 fn move_toolbar_and_draw_on_the_uncovered_image() {

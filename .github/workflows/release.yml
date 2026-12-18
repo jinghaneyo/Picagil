@@ -1,0 +1,44 @@
+name: Picagil Windows 릴리스
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 정식 태그와 패키지 버전 확인
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw '정식 버전 태그만 게시할 수 있습니다.'
+          }
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          if ($tag -cne "v$($package.version)") { throw '태그와 Cargo 버전이 다릅니다.' }
+      - name: Windows x64 빌드 및 파일 속성 확인
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item -LiteralPath 'target\x86_64-pc-windows-msvc\release\picagil.exe'
+          $expected = $env:GITHUB_REF_NAME.Substring(1) + '.0'
+          $info = $exe.VersionInfo
+          if ($info.ProductName -cne 'Picagil' -or $info.FileVersion -ne $expected -or $info.ProductVersion -ne $expected) {
+            throw '파일 속성과 릴리스 태그가 다릅니다.'
+          }
+          Copy-Item -LiteralPath $exe.FullName -Destination Picagil.exe
+      - name: 실행 파일을 GitHub Releases에 게시
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$env:GITHUB_REF_NAME" Picagil.exe LICENSE --verify-tag --generate-notes

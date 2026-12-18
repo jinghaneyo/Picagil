@@ -1,13 +1,21 @@
 #![windows_subsystem = "windows"]
 
+mod audio_capture;
 mod dialogs;
+mod live_panel;
 mod native_edit;
 mod overlay;
+mod popup;
+mod record_dialog;
+mod recording;
 mod render;
 mod shortcut_dialog;
 mod shortcuts;
 mod text_box;
 mod toolbar;
+mod update;
+mod update_install;
+mod video_writer;
 
 use std::process::ExitCode;
 use windows::{

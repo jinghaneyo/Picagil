@@ -4,13 +4,13 @@
 
 > 실행 직후 휠로 확대하고 오른쪽 드래그로 화면을 옮긴다. 도형을 그리거나 `T`로 글상자를 추가한다. 글을 쓸 때 `Enter`는 입력을 마치고, 복사할 범위를 지정한 뒤의 `Enter`는 선택 이미지를 복사하고 종료한다.
 
-Picagil은 **Windows x64에서 한 번 실행하고 종료하는 Rust 데스크톱 앱**이다. Win32로 화면과 입력을 제어하고 Direct2D로 표시를 그린다. 가장 중요한 설계 원칙은 **앱 창을 띄우기 전에 화면을 한 번 확보하고, 복사할 때는 그 원본과 확정된 표시만 합성하는 것**이다.
+Picagil은 **Windows x64에서 한 번 실행하고 종료하는 Rust 데스크톱 앱**이다. Win32로 화면과 입력을 제어하고 Direct2D로 표시를 그린다. 가장 중요한 설계 원칙은 **실행 직후와 순간캡쳐 요청 시 Picagil 창이 숨겨진 상태에서 원본을 확보하고, 복사할 때는 그 원본과 확정된 표시만 합성하는 것**이다.
 
 ## 1. 사용자가 보는 동작
 
 | 단계 | 사용자의 조작 | 앱의 동작 |
 | --- | --- | --- |
-| 실행 | Picagil 실행 | 시작 화면 없이 바탕 화면 전체를 캡처한다. 캡처한 이미지를 원래 위치에 표시하고 오른쪽에 도구막대를 띄운다. |
+| 실행 | Picagil 실행 | 바탕 화면 전체를 먼저 캡처한다. 캡처한 화면 위에 중앙 시작 안내와 오른쪽 도구막대를 표시한다. |
 | 확대·축소 | 캔버스에서 휠 위·아래, `Ctrl+0` 또는 배율 클릭으로 복귀 | 포인터 아래 원본 지점을 고정한 채 보기를 바꾼다. 도구막대의 크기는 유지한다. |
 | 화면 이동 | 100%를 초과한 상태에서 오른쪽 버튼 드래그 | 모든 창에서 원본과 표시가 같은 거리만큼 움직인다. 원본 좌표와 선택은 보존한다. |
 | 마킹 | 마킹 도구를 고르고 문제 부분을 드래그 | 실행 시에는 영역 선택이 활성화된다. 색상, 굵기, 사각형, 타원, 화살표, 자유선을 바꿀 수 있다. |
@@ -34,6 +34,9 @@ Picagil은 **Windows x64에서 한 번 실행하고 종료하는 Rust 데스크�
 flowchart LR
     A["실행"] --> B["전체 화면 캡처"]
     B --> C["원본 이미지"]
+    E -->|"실화면"| M["작은 제어 창"]
+    M -->|"순간캡쳐"| B
+    M -->|"편집 복귀"| E
     D["마우스와 키보드"] --> E["편집 세션"]
     E --> F["확정된 마킹"]
     C --> G["공통 그리기"]
@@ -63,6 +66,7 @@ flowchart LR
 | `src/capture.rs` | 실제 모니터의 위치와 픽셀을 읽어 원본을 반환 | 정지 화면 한 장이면 충분하므로 [GDI BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)와 [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection)을 쓴다. |
 | `src/editor.rs` | 도구, 마킹 목록, 드래그, 실행 취소, 보기 변환, 범위 계산과 상태 전이 | Windows 핸들과 화면 그리기 코드 없이 좌표와 입력 규칙을 시험할 수 있다. |
 | `src/overlay.rs` | 모니터별 전체 화면 창, 메시지 루프, 키보드와 포인터 처리, 복사 재시도와 종료 | 모든 창이 한 편집 세션을 공유한다. |
+| `src/live_panel.rs` | 이동 가능한 실화면 창과 순간캡쳐·복귀 버튼 | 다른 앱을 계속 조작할 수 있는 최상위 창을 사용한다. |
 | `src/toolbar.rs` | 도구막대 배치, 버튼 판정, 도구·색·굵기·글자 서식·배율·복사·닫기 표시 | 같은 위치 계산을 그리기와 클릭에 사용한다. |
 | `src/text_session.rs`, `src/text_box.rs` | 입력 중인 상자와 마우스 동작, 선택 영역과 조절점 | 기하 계산과 Windows 입력 수명을 분리한다. |
 | `src/native_edit.rs` | 유니코드 EDIT 컨트롤과 한글 입력기, 문자 선택, 개행·확정 처리 | Windows의 키보드 편집과 조합 처리를 사용한다. |
@@ -70,6 +74,14 @@ flowchart LR
 | `src/text_layout.rs` | DirectWrite의 줄바꿈·정렬·입력 위치·선택 영역 계산과 그리기 | 표시와 복사에 같은 글자 배치를 사용한다. |
 | `src/render.rs` | 원본과 확정된 마킹을 공통 규칙으로 그리기, 선택 크기의 출력 이미지 생성 | [Direct2D](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-quickstart)로 화면에 그리고, 복사할 때는 [WIC 메모리 비트맵](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1factory-createwicbitmaprendertarget%28iwicbitmap_constd2d1_render_target_properties__id2d1rendertarget%29)에 그린다. |
 | `src/clipboard.rs` | 완성된 이미지의 형식 변환, 클립보드 기록, 소유권 이전, 실패 반환 | [표준 이미지 형식 CF_DIB](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats)을 사용해 다른 앱이 일반 이미지로 읽도록 한다. |
+
+### 수동 업데이트
+
+0.5.0의 `update.rs`는 메뉴 하단 **업데이트** 입력으로만 공개 저장소 `jinghaneyo/Picagil`의 최신 정식 `vX.Y.Z` GitHub Release를 조회하고 실행 파일을 다운로드한다. Windows WinHTTP로 HTTPS 요청을 보내며 사용자 로그인·GitHub CLI·토큰이 필요 없다. 첫 정식 릴리스가 없으면 게시 후 다시 확인하도록 안내하고, 네트워크 실패와 GitHub API 요청 제한은 오류로 알린다. 화면·마킹·녹화 영상은 요청에 포함하지 않는다.
+
+`update_install.rs`는 사용자 전용 원본 폴더의 쓰기 가능 여부와 `Picagil.exe` 자산의 SHA-256, Windows 파일 버전·제품 정보를 검증한다. 사용자 동의 후 기존 실행 파일을 `.bak`으로 남기고 교체한다. 실행 중인 편집 상태는 유지하고 새 실행 파일은 다음 실행에서 사용한다. 조회·검증·교체 실패는 오류로 알린다.
+
+새 `vX.Y.Z` 태그 push 시 `.github/workflows/release.yml`이 Windows 실행 파일을 빌드해 GitHub Releases에 게시한다. 이번 작업에서는 게시하지 않는다.
 
 ### 세션이 기억하는 데이터
 
@@ -89,17 +101,33 @@ flowchart LR
 
 마킹에 삽입·삭제·교체를 적용할 때는 반대 연산에 필요한 객체만 보관한다. 새 마킹을 실제로 확정하면 해당 실행 취소 지점 이후의 다시 실행 목록을 비운다. 단순 선택, 확대·이동, 변경 없는 글상자 확정은 목록을 보존한다.
 
-편집 중인 글상자는 최대 100단계의 별도 이력을 둔다. 빠르게 이어서 입력한 글자를 묶고, 한글 조합은 확정 전 상태를 기준으로 기록한다. 테두리나 조절점을 드래그하면 마우스 버튼을 놓을 때 한 번만 기록한다. 되돌릴 때 Windows 입력기 본문과 선택 범위를 함께 복원한다. 자세한 결정은 [편집 이력 설계](adr/0003-edit-history.md)에 있다.
+편집 중인 글상자는 최대 100단계의 별도 이력을 둔다. 빠르게 이어서 입력한 글자를 묶고, 한글 조합은 확정 전 상태를 기준으로 기록한다. 테두리나 조절점을 드래그하면 마우스 버튼을 놓을 때 한 번만 기록한다. 되돌릴 때 Windows 입력기 본문과 선택 범위를 함께 복원한다.
 
 ## 3. 화면과 복사 결과를 일치시키는 방법
 
 ### 캡처와 표시
 
-1. 실행 파일 매니페스트에 [Per-Monitor V2](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows)를 선언한다. 콘솔 창이나 시작 화면을 띄우지 않는다.
-2. [모니터 배치](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaymonitors)를 읽는다. 확장 화면은 전부 포함하고 복제 화면의 동일 사각형은 한 번만 다룬다. 화면 DC에서 각 영역을 `SRCCOPY | CAPTUREBLT`로 메모리에 복사한다. 한 모니터라도 캡처 호출이 실패하면 오류를 알리고 편집 화면을 열지 않는다.
+1. 실행 파일 매니페스트에 [Per-Monitor V2](https://learn.microsoft.com/en-us/windows/win32/hidpi/high-dpi-desktop-application-development-on-windows)를 선언한다. 캡처가 끝날 때까지 콘솔 창이나 시작 안내를 띄우지 않는다.
+2. [모니터 배치](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaymonitors)를 읽는다. 확장 화면은 전부 포함하고 복제 화면의 동일 사각형은 한 번만 다룬다. 화면 DC에서 각 영역을 `SRCCOPY | CAPTUREBLT`로 메모리에 복사한다. 첫 실행에서 한 모니터라도 캡처에 실패하면 오류를 알리고 편집 화면을 열지 않는다.
 3. 원본은 맨 위 행부터 저장한 32비트 BGRX다. 픽셀 메모리를 직접 읽기 전에 `GdiFlush`로 GDI 작업을 완료한다. [Direct2D에 넘길 때](https://learn.microsoft.com/en-us/windows/win32/direct2d/supported-pixel-formats-and-alpha-modes)는 미사용 바이트를 투명도로 해석하지 않도록 원본의 알파 채널을 무시한다.
 4. 모든 원본이 준비된 다음에만 모니터별 불투명 창을 원래 위치에 띄운다. 사용자는 멈춘 화면을 보지만 실제 작업 앱들은 계속 동작한다. 모니터별 캡처 시점은 약간 다를 수 있다.
 5. 드래그 중에는 [마우스 캡처](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcapture)를 사용해 모니터 경계를 넘어도 같은 동작을 이어 간다. 캡처를 잃으면 진행 중인 드래그만 취소한다.
+
+### 팝업 표시
+
+실화면과 녹화 설정·제어 창은 `popup.rs`에서 도구막대 팔레트와 `render.rs`의 Direct2D 그리기 기능을 공유한다. Win32 컨트롤이 입력·포커스·체크 상태를 처리하고 팝업은 해당 상태를 읽어 버튼과 스위치를 그린다. 운영체제가 제목줄 색상 변경을 지원하지 않으면 시스템 제목줄을 유지한다.
+
+### 동영상 녹화
+
+`record_dialog.rs`가 대상과 소리 설정을 받고 `overlay.rs`가 편집 창을 숨긴다. 카운트다운이 끝나면 `recording.rs`가 별도 COM MTA 스레드에서 `capture.rs`의 화면 DC와 DIB를 재사용한다.
+
+`audio_capture.rs`는 선택한 WASAPI 장치만 열고 48kHz 스테레오로 혼합한다. `video_writer.rs`는 Media Foundation에 영상과 소리를 전달한다. 일시정지 중에는 장치를 해제한다. 재개 시 이전 타임스탬프부터 이어간다. 같은 폴더의 임시 MP4를 마무리한 후 지정 파일로 이동한다. 이동 실패 시 임시 경로를 안내한다.
+
+### 실화면과 순간캡쳐
+
+**실화면**은 모든 편집 창을 숨기고 도구막대가 있던 모니터에 작은 창을 표시한다. 기존 원본과 편집 상태는 메모리에 유지한다. **순간캡쳐**를 누르면 작은 창을 숨긴 뒤 `DwmFlush`로 화면 합성을 기다리고 실행 시와 같은 캡처 함수를 한 번 호출한다.
+
+현재 모니터 배치와 일치하는 새 원본을 모두 확보한 경우에만 편집기와 원본을 교체하고 모니터별 비트맵 캐시를 비운다. 새 작업은 100% 배율의 영역 선택 모드로 시작한다. **편집 복귀**나 작은 창 닫기, 캡처 실패 시에는 이전 편집기를 그대로 표시한다.
 
 ### 하나의 좌표계
 
@@ -141,7 +169,7 @@ flowchart LR
 2. `VK_PROCESSKEY`는 [ImmGetVirtualKey](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetvirtualkey)로 `TranslateMessage` 전에 원래 키를 확인한다. `Enter`와 `Ctrl+Enter`는 조합을 완료한 뒤 각각 상자 확정과 CRLF 삽입으로 처리한다. Windows가 전달한 유니코드 조합 확정 문자를 동기적으로 처리해, 마지막 음절이 개행 뒤에 밀리거나 도구 전환 시 누락되는 현상을 막는다. 대응 문자 메시지와 키 반복으로 같은 명령이 중복되지 않게 한다.
    입력기에서 [조합 중인 문자열](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetcompositionstringw)을 읽어, 선택 영역을 대체한 복사본을 미리보기에만 사용한다. [기본 조합 창](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-setcontext)을 숨기고 글자와 선택 강조를 직접 그린다. 후보 목록은 Windows가 표시한다.
 3. [글꼴 대화상자](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-choosefontw)는 크기를 1/10포인트로 반환한다. 96 DPI 기준 픽셀로 반올림하고 8~144px로 제한한다. 색상은 `COLORREF`와 RGB 순서를 변환한다. 공용 대화상자를 열기 전에 세션의 가변 참조를 놓고, 닫힌 뒤에는 다시 글상자에 포커스를 둔다.
-4. DirectWrite 레이아웃 하나에 상자별 서식, 안쪽 여백 6px, 줄바꿈과 정렬을 적용한다. 클릭 위치를 글자 인덱스로 바꾸고 [HitTestTextPosition](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)으로 커서 위치를 구한다. 글자 선택 강조와 깜박이는 커서는 편집 화면에서만 그린다. [판단 배경과 제약](adr/0002-text-editing.md)에 대안을 기록했다.
+4. DirectWrite 레이아웃 하나에 상자별 서식, 안쪽 여백 6px, 줄바꿈과 정렬을 적용한다. 클릭 위치를 글자 인덱스로 바꾸고 [HitTestTextPosition](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)으로 커서 위치를 구한다. 글자 선택 강조와 깜박이는 커서는 편집 화면에서만 그린다.
 
 ### 합성과 메모리
 
@@ -170,9 +198,11 @@ copy_and_exit=None
 
 ### 도구막대 이동과 닫기 버튼
 
-실행 시 포인터가 있는 모니터 오른쪽에 도구막대를 하나만 그린다. [해당 창의 DPI](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow)와 가용 높이에 맞춰 배치한다. **복사 후 종료**와 **닫기**는 다른 명령이다. `Tab`으로 도구막대를 숨기면 버튼 판정도 멈춰 그 자리에 그릴 수 있다. 복사 실패 안내가 메뉴에 겹칠 때는 메뉴 좌우의 더 넓은 공간에 맞춰 표시한다. 화면 상단 중앙에는 별도 동작을 할당하지 않는다.
+실행 시 포인터가 있는 모니터 중앙에 시작 안내를 그린다. 기본 크기는 100% 배율에서 420 × 167픽셀이며 작은 화면에서는 여백을 두고 축소한다. Windows의 클라이언트 영역 애니메이션 설정을 따르며, 효과가 켜져 있으면 첫 프레임 이후 경과 시간에 따라 로고와 안내를 확대하고 밑줄을 펼친 뒤 투명하게 지운다. 첫 화면을 그린 뒤 1초가 지나거나 사용자가 마우스 버튼, 휠, 키보드로 조작하면 안내를 숨긴다. 첫 입력은 그대로 처리된다. 안내는 미리보기에만 그리므로 복사 결과에 들어가지 않는다.
 
-배율과 도구 버튼의 위치를 먼저 판정하고, 나머지 메뉴 영역에는 **끌어 이동**을 표시한다. 제목줄이나 여백을 잡은 위치는 도구막대 내부 좌표로 보관한다. 마우스 캡처를 유지하며 포인터가 놓인 모니터의 DPI와 가용 크기에 맞춰 메뉴 전체가 화면에 보이도록 제한한다. 모니터 사이 공백에서는 직전 위치를 유지한다. `Esc`와 마우스 캡처 상실은 이동 시작 상태를 복원한다. 세션의 타이머·클립보드 소유 창은 그대로 유지하고 메뉴 그리기와 설정 대화상자는 메뉴가 있는 창에서 처리한다.
+같은 모니터 오른쪽에 도구막대를 하나만 그린다. [해당 창의 DPI](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow)와 가용 높이에 맞춰 배치한다. **복사 후 종료**와 **닫기**는 다른 명령이다. `Tab`으로 도구막대를 숨기면 버튼 판정도 멈춰 그 자리에 그릴 수 있다. 복사 실패 안내가 메뉴에 겹칠 때는 메뉴 좌우의 더 넓은 공간에 맞춰 표시한다. 화면 상단 중앙에는 별도 동작을 할당하지 않는다.
+
+제목 위에 **끌어 이동** 막대를 항상 표시한다. 배율과 도구 버튼의 위치를 먼저 판정하고, 나머지 메뉴 영역에서도 끌기를 허용한다. 제목줄이나 여백을 잡은 위치는 도구막대 내부 좌표로 보관한다. 마우스 캡처를 유지하며 포인터가 놓인 모니터의 DPI와 가용 크기에 맞춰 메뉴 전체가 화면에 보이도록 제한한다. 모니터 사이 공백에서는 직전 위치를 유지한다. `Esc`와 마우스 캡처 상실은 이동 시작 상태를 복원한다. 세션의 타이머·클립보드 소유 창은 그대로 유지하고 메뉴 그리기와 설정 대화상자는 메뉴가 있는 창에서 처리한다.
 
 포인터를 누른 시점에 버튼과 캔버스 중 어느 쪽 입력인지 정한다. **닫기**는 누른 버튼 안에서 놓을 때만 동작한다. 밖으로 나가 놓거나 캔버스에서 시작한 드래그를 버튼 위에서 놓아도 닫지 않는다.
 
@@ -198,8 +228,8 @@ copy_and_exit=None
 4. [EmptyClipboard](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-emptyclipboard) 이후 [SetClipboardData](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setclipboarddata)에 `GMEM_MOVEABLE`로 준비한 실제 데이터를 전달한다. 성공하면 Windows가 메모리를 소유한다. 앱 종료 후 붙여넣을 수 있도록 지연 렌더링은 사용하지 않는다.
 5. **복사 후 종료** 경로에서는 기록과 클립보드 닫기가 성공한 뒤에만 창과 원본을 해제하고 종료한다. 실패하면 표시와 선택 범위를 유지하고 두 버튼으로 다시 시도할 수 있다. 등록에 실패한 메모리는 앱이 해제한다. 이미 클립보드를 비운 뒤 발생한 오류에서는 이전 내용의 복원을 보장할 수 없다.
 
-앱은 캡처를 파일이나 로그에 저장하지 않는다. 복사한 결과는 Windows 클립보드에 남으며 이후 보관과 동기화는 사용자의 운영체제 설정을 따른다. [캡처 제외를 지정한 창](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)은 보이지 않을 수 있다. 첫 구현의 색상 검증 기준은 일반 SDR 화면이다.
+앱은 정지 이미지를 파일이나 로그에 저장하지 않는다. 사용자가 녹화를 시작하면 선택한 폴더에 MP4를 쓴다. 복사한 결과는 Windows 클립보드에 남으며 이후 보관과 동기화는 사용자의 운영체제 설정을 따른다. [캡처 제외를 지정한 창](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)은 보이지 않을 수 있다. 첫 구현의 색상 검증 기준은 일반 SDR 화면이다.
 
 ## 5. 구현과 검증
 
-[구현·절체 절차](implementation-and-cutover.md)에 실행 순서와 합격 기준을, [0.2.0 검증 기록](20261217/text-and-pan.md)에 실제 관측 결과를 정리했다. 특정 대상 앱에서 표준 형식을 읽지 못할 때만 해당 앱에서 확인된 추가 형식을 검토한다.
+[구현·절체 절차](implementation-and-cutover.md)에 실행 순서와 합격 기준을 정리했다. 특정 대상 앱에서 표준 형식을 읽지 못할 때만 해당 앱에서 확인된 추가 형식을 검토한다.

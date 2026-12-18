@@ -258,6 +258,7 @@ fn preview_shows_toolbar_but_copy_contains_original_pixels_under_it() {
     let tiles = [solid(bounds, [255, 253, 252, 0])];
     let toolbar = Toolbar::new(bounds, 1.25);
     let mut editor = Editor::new(vec![bounds]);
+    editor.set_tool(Tool::Rectangle);
     assert!(editor.begin(Point::new(300.0, 200.0)));
     editor.finish(Point::new(500.0, 400.0));
     editor.set_tool(Tool::Select);

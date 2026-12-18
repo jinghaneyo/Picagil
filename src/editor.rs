@@ -96,7 +96,7 @@ impl Editor {
             )
         });
         Self {
-            tool: Tool::Rectangle,
+            tool: Tool::Select,
             style: Style::default(),
             marks: Vec::new(),
             selection: None,
@@ -477,7 +477,6 @@ mod tests {
     #[test]
     fn four_tools_snapshot_styles_and_undo_only_completed_mark() {
         let mut editor = editor();
-        assert_eq!(editor.tool, Tool::Rectangle);
         assert_eq!(editor.style, Style::default());
         for (index, tool) in [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen]
             .into_iter()
@@ -699,6 +698,7 @@ mod tests {
     #[test]
     fn zoomed_marks_and_selection_stay_in_source_pixels() {
         let mut editor = editor();
+        editor.set_tool(Tool::Rectangle);
         let anchor = Point::new(100.0, 60.0);
         editor.wheel(anchor, 360);
         assert_eq!(editor.view.zoom(), 2.0);
@@ -801,6 +801,7 @@ mod tests {
     #[test]
     fn source_normalization_preserves_real_fractions_and_view_translation() {
         let mut editor = Editor::new(vec![Rect::new(-1920, -1080, 1920, 1080)]);
+        editor.set_tool(Tool::Rectangle);
         let fractional = Point::new(1.99, -2.01);
         assert_eq!(editor.view.to_source(fractional), fractional);
         editor.wheel(Point::new(-40.0, -60.0), 120);
@@ -857,6 +858,7 @@ mod tests {
     #[test]
     fn mixed_annotation_history_restores_edited_and_deleted_text_at_its_index() {
         let mut editor = editor();
+        editor.set_tool(Tool::Rectangle);
         editor.begin(Point::new(10.0, 20.0));
         editor.finish(Point::new(30.0, 40.0));
         let original = text_box("원문");
@@ -906,6 +908,7 @@ mod tests {
     #[test]
     fn mixed_history_round_trips_preserve_order_text_format_and_pen_storage() {
         let mut editor = editor();
+        editor.set_tool(Tool::Rectangle);
         let mut states = vec![editor.marks.clone()];
         editor.begin(Point::new(10.0, 20.0));
         editor.finish(Point::new(30.0, 40.0));
@@ -961,6 +964,7 @@ mod tests {
     fn committed_shape_text_add_edit_and_delete_each_discard_redo_branch() {
         for branch in 0..4 {
             let mut editor = editor();
+            editor.set_tool(Tool::Rectangle);
             editor.set_text(None, text_box("원문"));
             editor.set_text(Some(0), text_box("이전 분기"));
             editor.undo();
@@ -1068,6 +1072,7 @@ mod tests {
     #[test]
     fn text_hit_testing_uses_topmost_box_and_source_coordinates() {
         let mut editor = editor();
+        editor.set_tool(Tool::Rectangle);
         editor.set_text(None, text_box("아래"));
         let mut top = text_box("위");
         top.bounds = Rect::new(-50, 40, 50, 80);
@@ -1144,6 +1149,7 @@ mod tests {
     #[test]
     fn pan_blocks_conflicting_input_and_esc_restores_offset_without_losing_state() {
         let mut editor = editor();
+        editor.set_tool(Tool::Rectangle);
         editor.begin(Point::new(10.0, 20.0));
         editor.finish(Point::new(30.0, 40.0));
         editor.set_text(None, text_box("보존"));

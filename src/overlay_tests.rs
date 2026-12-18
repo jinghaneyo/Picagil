@@ -172,6 +172,7 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
     on_inactive_desktop(|| {
         scenario(|main, _| {
             send(main, WM_KEYDOWN, VK_RETURN.0 as usize, 0, 0);
+            click_tool(main, Action::Tool(Tool::Rectangle));
             drag(main, (640, 1), (710, 80));
             send(main, WM_MOUSEWHEEL, 360 << 16, 100, 60);
             inspect(|app| {
@@ -194,6 +195,7 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
         });
         scenario(|main, _| {
             // 캔버스에서 그리기 시작하면 닫기 버튼 위에서 놓아도 마킹으로 끝난다.
+            click_tool(main, Action::Tool(Tool::Rectangle));
             let close = button(main, Action::Close);
             drag(main, (210, 4), close);
             inspect(|app| assert!(!app.closing && app.editor.marks.len() == 1));
@@ -205,8 +207,12 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
         });
         scenario(|main, other| {
-            send(main, WM_KEYDOWN, VK_S.0 as usize, 0, 0);
             drag(main, (100, 60), (400, 236));
+            inspect(|app| {
+                assert_eq!(app.editor.tool, Tool::Select);
+                assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 60, 401, 237)));
+                assert!(app.editor.marks.is_empty());
+            });
             unsafe {
                 SendMessageW(
                     other,
@@ -227,6 +233,7 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
         });
         scenario(|main, _| {
+            click_tool(main, Action::Tool(Tool::Rectangle));
             drag(main, (125, 75), (245, 140));
             send(main, WM_KEYDOWN, VK_S.0 as usize, 0, 0);
             drag(main, (100, 60), (400, 236));
@@ -501,6 +508,7 @@ fn click_tool(hwnd: HWND, action: Action) {
 
 fn move_toolbar_and_draw_on_the_uncovered_image() {
     scenario(|main, other| {
+        click_tool(main, Action::Tool(Tool::Rectangle));
         let old = button(main, Action::Tool(Tool::Rectangle));
         let grip = button(main, Action::MoveToolbar);
         drag(main, grip, (245, 85));
@@ -535,6 +543,7 @@ fn move_toolbar_and_draw_on_the_uncovered_image() {
 
 fn draft_and_finished_history_are_independent() {
     scenario(|main, _| {
+        click_tool(main, Action::Tool(Tool::Rectangle));
         drag(main, (55, 30), (110, 80));
         key(main, VK_T, false);
         drag(main, (200, 210), (480, 320));

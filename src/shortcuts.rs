@@ -216,7 +216,7 @@ fn settings_path() -> Result<PathBuf, String> {
     }
 }
 
-fn allowed_key(key: u16) -> bool {
+pub(crate) fn allowed_key(key: u16) -> bool {
     (0x30..=0x39).contains(&key) || (0x41..=0x5a).contains(&key) || (0x70..=0x7b).contains(&key)
 }
 
@@ -252,7 +252,7 @@ fn parse_hotkey(value: &str) -> Result<u16, String> {
     Ok(modifiers | key)
 }
 
-fn format_hotkey(hotkey: u16) -> String {
+pub(crate) fn format_hotkey(hotkey: u16) -> String {
     if hotkey == 0 {
         return "None".into();
     }

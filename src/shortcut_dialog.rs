@@ -76,6 +76,9 @@ unsafe extern "system" fn dialog_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> isize {
+    if let Some(result) = crate::popup::handle(dialog, message, wparam, lparam) {
+        return result;
+    }
     if message == WM_INITDIALOG {
         let state = lparam.0 as *mut State;
         unsafe { SetWindowLongPtrW(dialog, GWLP_USERDATA, state as isize) };

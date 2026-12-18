@@ -6,33 +6,36 @@
 101 ICON "resources/picagil.ico"
 201 RCDATA "LICENSE"
 
-102 DIALOGEX 0, 0, 270, 260
+102 DIALOGEX 0, 0, 296, 335
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "단축키 설정"
+CAPTION "Picagil   ·   단축키 설정"
 FONT 9, "맑은 고딕", 400, 0, 129
 BEGIN
-    LTEXT "항목을 선택하고 사용할 키를 직접 누르세요.", -1, 12, 12, 246, 12
-    LTEXT "Ctrl, Shift, Alt 조합 / 영문, 숫자, F1~F12", -1, 12, 28, 246, 12
-    LTEXT "Backspace로 단축키를 해제합니다.", -1, 12, 44, 246, 12
-    LTEXT "영역 선택", -1, 12, 70, 76, 12
-    CONTROL "", 1100, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 66, 164, 18
-    LTEXT "사각형", -1, 12, 90, 76, 12
-    CONTROL "", 1101, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 86, 164, 18
-    LTEXT "글자", -1, 12, 110, 76, 12
-    CONTROL "", 1102, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 106, 164, 18
-    LTEXT "타원", -1, 12, 130, 76, 12
-    CONTROL "", 1103, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 126, 164, 18
-    LTEXT "화살표", -1, 12, 150, 76, 12
-    CONTROL "", 1104, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 146, 164, 18
-    LTEXT "자유선", -1, 12, 170, 76, 12
-    CONTROL "", 1105, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 166, 164, 18
-    LTEXT "복사", -1, 12, 190, 76, 12
-    CONTROL "", 1106, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 186, 164, 18
-    LTEXT "복사 후 종료", -1, 12, 210, 76, 12
-    CONTROL "", 1107, "msctls_hotkey32", WS_TABSTOP | WS_BORDER, 94, 206, 164, 18
-    PUSHBUTTON "기본값 복원", 1200, 12, 234, 80, 16
-    DEFPUSHBUTTON "저장", IDOK, 142, 234, 54, 16
-    PUSHBUTTON "취소", IDCANCEL, 202, 234, 56, 16
+    CTEXT "입력란을 선택하고 원하는 키를 누르세요.", 1340, 12, 9, 272, 15
+    CTEXT "Ctrl · Shift · Alt  +  영문, 숫자 또는 F1~F12", 1320, 8, 24, 280, 14
+    LTEXT "도구 선택", 1321, 15, 44, 266, 15
+    LTEXT "영역 선택", 1400, 14, 62, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1100, "msctls_hotkey32", WS_TABSTOP, 108, 62, 174, 22
+    LTEXT "사각형", 1401, 14, 86, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1101, "msctls_hotkey32", WS_TABSTOP, 108, 86, 174, 22
+    LTEXT "글자", 1402, 14, 110, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1102, "msctls_hotkey32", WS_TABSTOP, 108, 110, 174, 22
+    LTEXT "타원", 1403, 14, 134, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1103, "msctls_hotkey32", WS_TABSTOP, 108, 134, 174, 22
+    LTEXT "화살표", 1404, 14, 158, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1104, "msctls_hotkey32", WS_TABSTOP, 108, 158, 174, 22
+    LTEXT "자유선", 1405, 14, 182, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1105, "msctls_hotkey32", WS_TABSTOP, 108, 182, 174, 22
+    LTEXT "복사 동작", 1322, 15, 209, 266, 15
+    LTEXT "복사", 1406, 14, 228, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1106, "msctls_hotkey32", WS_TABSTOP, 108, 228, 174, 22
+    LTEXT "복사 후 종료", 1407, 14, 252, 90, 22, SS_CENTERIMAGE
+    CONTROL "", 1107, "msctls_hotkey32", WS_TABSTOP, 108, 252, 174, 22
+
+    CTEXT "등록한 키는 Backspace로 해제할 수 있습니다.", 1341, 8, 276, 280, 15
+    PUSHBUTTON "기본값 복원", 1200, 14, 298, 86, 26
+    PUSHBUTTON "취소", IDCANCEL, 144, 298, 63, 26
+    DEFPUSHBUTTON "저장", IDOK, 213, 298, 69, 26
 END
 
 103 DIALOGEX 0, 0, 222, 78

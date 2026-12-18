@@ -7,7 +7,7 @@ use windows::Win32::{
     Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::{Dwm::*, Gdi::*},
     UI::{
-        Controls::{BST_CHECKED, WM_MOUSELEAVE},
+        Controls::{BST_CHECKED, HKM_GETHOTKEY, HKM_SETHOTKEY, WM_MOUSELEAVE},
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::*,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -49,8 +49,12 @@ pub fn handle(h: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> Option<isize> {
                 }) {
                     for id in [
                         1, 2, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307, 1310, 1311, 1320,
-                        1321, 1322,
-                    ] {
+                        1321, 1322, 1200, 1340, 1341,
+                    ]
+                    .into_iter()
+                    .chain(1100..=1107)
+                    .chain(1400..=1407)
+                    {
                         if let Ok(child) = GetDlgItem(Some(h), id) {
                             if id == 1302
                                 && let Ok(button) = GetDlgItem(Some(h), 1300)
@@ -153,6 +157,9 @@ unsafe extern "system" fn control(
                 | WM_LBUTTONUP
                 | WM_KEYUP
                 | WM_KEYDOWN
+                | WM_SYSKEYUP
+                | WM_SYSKEYDOWN
+                | HKM_SETHOTKEY
         ) {
             let _ = InvalidateRect(Some(h), None, false);
         }
@@ -169,12 +176,24 @@ fn paint(h: HWND, dc: HDC, id: usize) -> bool {
         let scale = GetDpiForWindow(h).max(96) as f32 / 96.;
         let mut buf = [0u16; 256];
         let n = GetWindowTextW(h, &mut buf) as usize;
-        let text = String::from_utf16_lossy(&buf[..n]);
+        let text = if (1100..=1107).contains(&id) {
+            let value = SendMessageW(h, HKM_GETHOTKEY, None, None).0 as u16;
+            let key = value & 0xff;
+            if key == 0 {
+                String::new()
+            } else if crate::shortcuts::allowed_key(key) {
+                crate::shortcuts::format_hotkey(value)
+            } else {
+                "지원하지 않는 키".into()
+            }
+        } else {
+            String::from_utf16_lossy(&buf[..n])
+        };
         let mut pt = POINT::default();
         let hot = GetCursorPos(&mut pt).is_ok() && WindowFromPoint(pt) == h;
         let enabled = IsWindowEnabled(h).as_bool();
         let focus = GetFocus() == h;
-        let state = if matches!(id, 1 | 2 | 1300 | 1301 | 1303..=1307 | 1311) {
+        let state = if matches!(id, 1 | 2 | 1200 | 1300 | 1301 | 1303..=1307 | 1311) {
             SendMessageW(h, BM_GETSTATE, None, None).0 as u32
         } else {
             0
@@ -212,12 +231,105 @@ struct Style<'a> {
 }
 
 impl Style<'_> {
+    fn hotkey(&self, c: &Canvas, g: &Graphics, w: f32, h: f32) {
+        let field = area(1., 1., w - 2., h - 2.);
+        let bg = if self.focus {
+            ACTIVE
+        } else if self.hot {
+            HOVER
+        } else {
+            SURFACE
+        };
+        c.panel(field, 7., bg, 1.);
+        if self.focus || self.hot {
+            c.border(field, 7., if self.focus { MINT } else { SUBTLE }, 1.4);
+        }
+        if self.text.is_empty() {
+            let (hint, color) = if self.focus {
+                ("키를 누르세요", MINT)
+            } else {
+                ("미등록", SUBTLE)
+            };
+            return c.text(hint, field, &g.label, color);
+        }
+        if self.text == "지원하지 않는 키" {
+            return c.text(self.text, field, &g.label, CORAL);
+        }
+
+        // 가장 긴 수정 키 조합도 입력란 안에 들어가도록 키캡의 폭을 맞춘다.
+        let count = self.text.split('+').count() as f32;
+        let gap = 16.;
+        let width = ((w - 14. - gap * (count - 1.)) / count).min(54.);
+        let mut x = (w - count * width - (count - 1.) * gap) / 2.;
+        for (index, key) in self.text.split('+').enumerate() {
+            if index > 0 {
+                c.text("+", area(x - gap, 0., gap, h), &g.small, SUBTLE);
+            }
+            let cap = area(x, 5., width, h - 10.);
+            c.panel(cap, 4., if self.focus { MINT } else { 0x39485d }, 1.);
+            c.text(key, cap, &g.label, if self.focus { INK } else { TEXT });
+            x += width + gap;
+        }
+    }
+
+    fn tool_label(&self, c: &Canvas, g: &Graphics, w: f32, h: f32) {
+        let x = 18.;
+        let y = h / 2.;
+        let line = |a, b| c.line(a, b, MINT, 1.6);
+        match self.id {
+            1400 => {
+                for dx in [-1., 1.] {
+                    for dy in [-1., 1.] {
+                        let corner = (x + dx * 8., y + dy * 7.);
+                        line(corner, (x + dx * 3., corner.1));
+                        line(corner, (corner.0, y + dy * 2.));
+                    }
+                }
+            }
+            1401 => c.border(area(x - 8., y - 6., 16., 12.), 1., MINT, 1.6),
+            1402 => {
+                line((x - 7., y - 7.), (x + 7., y - 7.));
+                line((x, y - 7.), (x, y + 7.));
+                line((x - 4., y + 7.), (x + 4., y + 7.));
+            }
+            1403 => {
+                c.dot(x, y, 8., MINT);
+                c.dot(x, y, 6.3, PANEL);
+            }
+            1404 => {
+                let tip = (x + 7., y - 7.);
+                line((x - 7., y + 7.), tip);
+                line((x - 2., y - 7.), tip);
+                line((x + 7., y + 2.), tip);
+            }
+            1405 => {
+                line((x - 9., y + 5.), (x - 3., y - 6.));
+                line((x - 3., y - 6.), (x + 2., y + 5.));
+                line((x + 2., y + 5.), (x + 9., y - 5.));
+            }
+            _ => {
+                c.border(area(x - 8., y - 8., 11., 12.), 2., MINT, 1.5);
+                let front = area(x - 3., y - 4., 11., 12.);
+                c.panel(front, 2., PANEL, 1.);
+                c.border(front, 2., MINT, 1.5);
+                if self.id == 1407 {
+                    line((x, y + 2.), (x + 2., y + 4.));
+                    line((x + 2., y + 4.), (x + 6., y));
+                }
+            }
+        }
+        c.text(self.text, area(34., 0., w - 34., h), &g.label, TEXT);
+    }
+
     fn draw(&self, c: &Canvas, g: &Graphics, w: f32, h: f32) {
         let full = area(0., 0., w, h);
         let y = h / 2.;
         c.fill(full, PANEL, 1.);
         match self.id {
-            1320 => return c.text(self.text, full, &g.label, SUBTLE),
+            1100..=1107 => return self.hotkey(c, g, w, h),
+            1400..=1407 => return self.tool_label(c, g, w, h),
+            1340 => return c.text(self.text, full, &g.heading, TEXT),
+            1320 | 1341 => return c.text(self.text, full, &g.label, SUBTLE),
             1321 | 1322 => {
                 c.panel(area(1., y - 6., 3., 12.), 1.5, MINT, 1.);
                 c.text(self.text, area(8., 0., 66., h), &g.label, TEXT);

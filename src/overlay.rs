@@ -548,21 +548,15 @@ impl Session {
         }
     }
 
-    fn start_copy(&mut self, exit_after_copy: bool) {
-        if self.active.is_some() || self.interacting() {
-            return;
-        }
-        let Some(selection) = self.editor.copy_rect() else {
-            return;
-        };
-        if self.pending.is_some() {
+    fn start_copy(&mut self, region: Rect, exit_after_copy: bool) {
+        if self.active.is_some() || self.interacting() || self.pending.is_some() {
             return;
         }
         self.notice = None;
         let dib = self
             .graphics
-            .compose(&self.tiles, &self.editor.marks, selection)
-            .map_err(|e| format!("선택한 영역을 합성할 수 없습니다. {e}"))
+            .compose(&self.tiles, &self.editor.marks, region)
+            .map_err(|e| format!("복사할 이미지를 합성할 수 없습니다. {e}"))
             .and_then(|image| PreparedDib::new(&image));
         match dib {
             Ok(dib) => {
@@ -769,8 +763,13 @@ impl Session {
                 self.editor.reset_view();
                 self.position_ime();
             }
-            Action::Copy | Action::SelectionCopyAndExit => return self.start_copy(true),
-            Action::CopyOnly => return self.start_copy(false),
+            Action::Copy | Action::SelectionCopyAndExit | Action::CopyOnly => {
+                if let Some(selection) = self.editor.copy_rect() {
+                    self.start_copy(selection, action != Action::CopyOnly);
+                }
+                return;
+            }
+            Action::CopyFullScreen => return self.start_copy(self.editor.bounds(), true),
             Action::MoveToolbar | Action::Close => return,
         }
         self.refocus_text();

@@ -45,7 +45,7 @@ def monitor(desktop, exe, key, folder):
             require(event.WaitForSingleObject(a.proc, 6000) == 0 and
                     wp.GetExitCodeProcess(a.proc) == 1, '오류 종료 실패')
     layouts = {'MON-01': ['left', 'right'], 'MON-04': ['left', 'right'],
-               'MON-05': ['above'], 'MON-06': ['gap']}.get(key, ['left'])
+               'MON-05': ['above'], 'MON-06': ['gap'], 'MON-07': ['gap']}.get(key, ['left'])
     for layout in layouts:
         marker.write_text(layout)
         with desktop.launch(exe, folder) as a:
@@ -87,6 +87,17 @@ def monitor(desktop, exe, key, folder):
                 image = a.finish((201, 101))
                 require(image.getpixel((99, 5)) == (160,)*3 and
                         image.getpixel((100, 5)) == (255,)*3, '빈 영역 처리 후 경계 불일치')
+            elif key == 'MON-07':
+                a.menu(40, 90)
+                a.drag(150, 100, 330, 190)
+                a.mouse(wc.WM_MOUSEWHEEL, 200, 100, 120 << 16)
+                a.menu(130, 455)
+                a.exit()
+                image = a.image((3200, 1100))
+                require(image.getpixel((0, 0)) == (0,)*3 and
+                        image.getpixel((0, 1099)) == (160,)*3 and
+                        image.getpixel((3199, 0)) == (255,)*3, '전체 화면 배치 불일치')
+                require(image.getpixel((1480, 100)) == (244, 63, 70), '원본 위치의 마킹 손실')
             else:
                 if key == 'MON-02':
                     a.menu(45, 145)
@@ -109,10 +120,11 @@ def monitor(desktop, exe, key, folder):
         'MON-04': '두 시작 위치에서 모든 창 종료, 복사 없음',
         'MON-05': '음수 Y 보조 화면 1280×800 마지막 픽셀 확인',
         'MON-06': '비직사각형 빈 영역 선택 차단 후 201×101 경계 확인',
+        'MON-07': '선택 없이 3200×1100 복사 후 종료, 두 모니터·빈 공간·마킹 확인',
         'BOOT-11': '단일 장치 읽기 실패 시 전체 중단, 재실행 후 양쪽 이미지 복원',
         'BOOT-08': '150% 시험 화면에서 시작하여 400×240 경계 복사',
     }[key]
 
 
 CASES = {k: monitor for k in ['BOOT-08', 'BOOT-11', 'MON-01', 'MON-02', 'MON-03',
-                               'MON-04', 'MON-05', 'MON-06']}
+                               'MON-04', 'MON-05', 'MON-06', 'MON-07']}

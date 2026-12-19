@@ -2,8 +2,8 @@
 #include <windows.h>
 
 1 VERSIONINFO
-FILEVERSION 0,5,1,0
-PRODUCTVERSION 0,5,1,0
+FILEVERSION 0,5,2,0
+PRODUCTVERSION 0,5,2,0
 FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
 FILEFLAGS 0x0L
 FILEOS VOS_NT_WINDOWS32
@@ -15,12 +15,12 @@ BEGIN
         BLOCK "041204b0"
         BEGIN
             VALUE "FileDescription", "Picagil 화면 캡처·마킹 도구\0"
-            VALUE "FileVersion", "0.5.1.0\0"
+            VALUE "FileVersion", "0.5.2.0\0"
             VALUE "InternalName", "picagil\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 jinghaneyo (MIT)\0"
             VALUE "OriginalFilename", "Picagil.exe\0"
             VALUE "ProductName", "Picagil\0"
-            VALUE "ProductVersion", "0.5.1.0\0"
+            VALUE "ProductVersion", "0.5.2.0\0"
         END
     END
     BLOCK "VarFileInfo"

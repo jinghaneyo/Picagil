@@ -321,9 +321,11 @@ fn preview_shows_toolbar_but_copy_contains_original_pixels_under_it() {
     let image = g
         .compose(&tiles, &editor.marks, editor.copy_rect().unwrap())
         .unwrap();
-    assert_eq!(toolbar.hit(Point::new(1145.0, 620.0)), Some(Action::Copy));
-    assert_ne!(at(&preview, 1145, 620), at(&image, 1145, 620));
-    assert_eq!(at(&image, 1145, 620), [255, 253, 252, 255]);
+    for (x, action) in [(1090, Action::Copy), (1195, Action::CopyFullScreen)] {
+        assert_eq!(toolbar.hit(Point::new(x as f64, 620.0)), Some(action));
+        assert_ne!(at(&preview, x, 620), at(&image, x, 620));
+        assert_eq!(at(&image, x, 620), [255, 253, 252, 255]);
+    }
     assert_eq!(at(&image, 0, 0), [255, 253, 252, 255]);
     assert_eq!(at(&preview, 300, 250), at(&image, 300, 250));
     assert_eq!(at(&image, 300, 250), [70, 63, 244, 255]);

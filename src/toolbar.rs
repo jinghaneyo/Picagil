@@ -43,6 +43,7 @@ pub enum Action {
     Undo,
     Redo,
     Copy,
+    CopyFullScreen,
     SelectionCopyAndExit,
     CopyOnly,
     Live,
@@ -265,7 +266,11 @@ impl Toolbar {
             buttons.push((Action::FinishText, area(14.0, 433.0 + extra, 102.0, 34.0)));
             buttons.push((Action::DeleteText, area(122.0, 433.0 + extra, 48.0, 34.0)));
         } else {
-            buttons.push((Action::Copy, area(14.0, 433.0 + extra, 156.0, 44.0)));
+            buttons.push((Action::Copy, area(14.0, 433.0 + extra, 75.0, 44.0)));
+            buttons.push((
+                Action::CopyFullScreen,
+                area(95.0, 433.0 + extra, 75.0, 44.0),
+            ));
         }
         buttons.push((
             Action::Update,
@@ -726,12 +731,20 @@ impl Toolbar {
                     };
                     let ink = if enabled { INK } else { 0xb1c8ca };
                     c.panel(r, 8.0, fill, 1.0);
-                    c.border(area(26.0, cy - 8.5, 11.0, 13.0), 2.0, ink, 1.5);
-                    c.panel(area(30.0, cy - 5.0, 12.0, 14.0), 2.0, fill, 1.0);
-                    c.border(area(30.0, cy - 5.0, 12.0, 14.0), 2.0, ink, 1.5);
-                    c.text("복사 후 종료", area(45.0, r.top, 83.0, 44.0), &g.label, ink);
-                    c.text("Enter", area(124.0, r.top, 41.0, 44.0), &g.small, ink);
+                    c.text(
+                        "복사 후 종료",
+                        area(r.left, r.top + 4.0, r.right - r.left, 20.0),
+                        &g.label,
+                        ink,
+                    );
+                    c.text(
+                        "Enter",
+                        area(r.left, r.top + 23.0, r.right - r.left, 16.0),
+                        &g.small,
+                        ink,
+                    );
                 }
+                Action::CopyFullScreen => c.text("전체 복사", r, &g.label, fg),
                 Action::Live => c.text("실화면", r, &g.label, fg),
                 Action::Record => c.text("녹화", r, &g.label, 0xff999e),
                 Action::Close => c.text("닫기", r, &g.label, fg),

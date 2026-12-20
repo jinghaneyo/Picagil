@@ -13,6 +13,8 @@ const WIDTH: f32 = 184.0;
 const HEIGHT: f32 = 562.0;
 const CAPTION_HEIGHT: f32 = 28.0;
 const TEXT_EXTRA: f32 = 128.0;
+const UPDATE_HINT_WIDTH: f32 = 216.0;
+const UPDATE_HINT_MIN_WIDTH: f32 = 124.0;
 pub(crate) const PANEL: u32 = 0x191f2a;
 pub(crate) const SURFACE: u32 = 0x252e3b;
 pub(crate) const HOVER: u32 = 0x354152;
@@ -95,7 +97,13 @@ impl Toolbar {
         Self::layout(bounds, dpi, false, false)
     }
 
-    pub fn update(&mut self, bounds: Rect, dpi: f32, text_mode: bool, editing: bool) {
+    pub fn update(
+        &mut self,
+        bounds: Rect,
+        dpi: f32,
+        text_mode: bool,
+        editing: bool,
+    ) {
         if (self.text_mode, self.editing) != (text_mode, editing) {
             let visible = self.visible;
             let origin = self.origin;
@@ -140,7 +148,9 @@ impl Toolbar {
             p.x - grab.x * self.scale as f64,
             p.y - grab.y * self.scale as f64,
         ));
-        self.moved = state.moved || self.bounds != state.bounds || self.origin != state.origin;
+        self.moved = state.moved
+            || self.bounds != state.bounds
+            || self.origin != state.origin;
     }
 
     pub fn end_move(&mut self) {
@@ -171,7 +181,8 @@ impl Toolbar {
             ),
             origin.y.clamp(
                 self.bounds.top as f64,
-                self.bounds.bottom as f64 - self.height as f64 * self.scale as f64,
+                self.bounds.bottom as f64
+                    - self.height as f64 * self.scale as f64,
             ),
         )
     }
@@ -189,15 +200,20 @@ impl Toolbar {
         let height = HEIGHT + extra + CAPTION_HEIGHT;
         let scale = Self::fit_scale(bounds, dpi, height);
         let origin = Point::new(
-            (bounds.right as f64 - (WIDTH + 16.0) as f64 * scale as f64).round(),
-            (bounds.top as f64 + (bounds.height() as f64 - height as f64 * scale as f64) / 2.0)
+            (bounds.right as f64 - (WIDTH + 16.0) as f64 * scale as f64)
+                .round(),
+            (bounds.top as f64
+                + (bounds.height() as f64 - height as f64 * scale as f64)
+                    / 2.0)
                 .round(),
         );
         // 그리기와 입력 판정이 동일한 사각형 목록을 사용한다.
-        let mut buttons = vec![(Action::ResetZoom, area(116.0, 13.0, 54.0, 27.0))];
-        for (i, tool) in [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen]
-            .into_iter()
-            .enumerate()
+        let mut buttons =
+            vec![(Action::ResetZoom, area(116.0, 13.0, 54.0, 27.0))];
+        for (i, tool) in
+            [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen]
+                .into_iter()
+                .enumerate()
         {
             buttons.push((
                 Action::Tool(tool),
@@ -209,7 +225,8 @@ impl Toolbar {
                 ),
             ));
         }
-        buttons.push((Action::Tool(Tool::Text), area(14.0, 183.0, 156.0, 34.0)));
+        buttons
+            .push((Action::Tool(Tool::Text), area(14.0, 183.0, 156.0, 34.0)));
         buttons.push((Action::PickColor, area(89.0, 221.0, 81.0, 22.0)));
         for (i, rgb) in [
             Style::default().color,
@@ -244,7 +261,8 @@ impl Toolbar {
             {
                 let x = 14.0 + i as f32 * 54.0;
                 buttons.push((style, area(x, 376.0, 48.0, 32.0)));
-                buttons.push((Action::Align(align), area(x, 414.0, 48.0, 32.0)));
+                buttons
+                    .push((Action::Align(align), area(x, 414.0, 48.0, 32.0)));
             }
         } else {
             for (i, width) in [2, 4, 8].into_iter().enumerate() {
@@ -263,8 +281,14 @@ impl Toolbar {
             ),
         ]);
         if editing {
-            buttons.push((Action::FinishText, area(14.0, 433.0 + extra, 102.0, 34.0)));
-            buttons.push((Action::DeleteText, area(122.0, 433.0 + extra, 48.0, 34.0)));
+            buttons.push((
+                Action::FinishText,
+                area(14.0, 433.0 + extra, 102.0, 34.0),
+            ));
+            buttons.push((
+                Action::DeleteText,
+                area(122.0, 433.0 + extra, 48.0, 34.0),
+            ));
         } else {
             buttons.push((Action::Copy, area(14.0, 433.0 + extra, 75.0, 44.0)));
             buttons.push((
@@ -301,10 +325,15 @@ impl Toolbar {
         }
     }
 
-    pub fn notice_layout(&self, bounds: Rect, button_top: Option<i32>) -> (f32, BoxF) {
+    pub fn notice_layout(
+        &self,
+        bounds: Rect,
+        button_top: Option<i32>,
+    ) -> (f32, BoxF) {
         // 메뉴 아래 공간이 좁으면 좌우 중 넓은 쪽에 표시해 버튼을 가리지 않는다.
         let bottom = button_top.unwrap_or(bounds.bottom);
-        let below = (bottom as f64 - self.origin.y) as f32 - self.height * self.scale;
+        let below =
+            (bottom as f64 - self.origin.y) as f32 - self.height * self.scale;
         let (offset, available) = if self.visible && below < 72.0 * self.scale {
             let left = (self.origin.x - bounds.left as f64).max(0.0) as f32;
             let menu_right = self.origin.x + WIDTH as f64 * self.scale as f64;
@@ -330,7 +359,101 @@ impl Toolbar {
         (scale, r)
     }
 
-    pub fn selection_buttons(&self, bounds: Rect, corner: Point, dpi: f32) -> [(Action, Rect); 2] {
+    fn update_hint_layout(&self) -> Option<BoxF> {
+        if !self.visible {
+            return None;
+        }
+        let (_, button) = self
+            .buttons
+            .iter()
+            .find(|(action, _)| *action == Action::Update)?;
+        let gap = 8.0;
+        let left_space =
+            (self.origin.x - self.bounds.left as f64) as f32 / self.scale;
+        let right_space =
+            self.bounds.width() as f32 / self.scale - left_space - WIDTH;
+        let center = CAPTION_HEIGHT + (button.top + button.bottom) / 2.0;
+        let (width, x) = if left_space >= UPDATE_HINT_MIN_WIDTH + gap {
+            let width = (left_space - gap).min(UPDATE_HINT_WIDTH);
+            (width, -width - gap)
+        } else if right_space >= UPDATE_HINT_MIN_WIDTH + gap {
+            let width = (right_space - gap).min(UPDATE_HINT_WIDTH);
+            (width, WIDTH + gap)
+        } else {
+            let top_space =
+                (self.origin.y - self.bounds.top as f64) as f32 / self.scale;
+            let bottom_space =
+                self.bounds.height() as f32 / self.scale - top_space - self.height;
+            let space = top_space.max(bottom_space);
+            // 도구막대 높이 제한으로 위아래 중 한쪽에는 최소 12 논리 픽셀이 남는다.
+            let gap = (space - 18.0).clamp(1.0, gap);
+            let height = (space - gap).min(27.0);
+            let y = if bottom_space >= top_space {
+                self.height + gap
+            } else {
+                -height - gap
+            };
+            let x = button.left.min(WIDTH + right_space - UPDATE_HINT_WIDTH);
+            return Some(area(x, y, UPDATE_HINT_WIDTH, height));
+        };
+        let height = if width < UPDATE_HINT_WIDTH { 42.0 } else { 27.0 };
+        Some(area(
+            x,
+            center - height / 2.0,
+            width,
+            height,
+        ))
+    }
+
+    pub fn paint_update_hint(
+        &self,
+        c: &Canvas,
+        g: &Graphics,
+        editor: &Editor,
+        tag: &str,
+    ) {
+        if editor.active_selection().is_some() || self.editing {
+            return;
+        }
+        let Some(r) = self.update_hint_layout() else {
+            return;
+        };
+        let height = r.bottom - r.top;
+        let layout_height = height.max(18.0);
+        let y_scale = height / layout_height;
+        c.transform(Matrix3x2 {
+            M11: self.scale,
+            M22: self.scale * y_scale,
+            M31: (self.origin.x - self.bounds.left as f64) as f32,
+            M32: (self.origin.y - self.bounds.top as f64) as f32
+                + r.top * self.scale * (1.0 - y_scale),
+            ..Default::default()
+        });
+        let r = area(r.left, r.top, r.right - r.left, layout_height);
+        c.panel(r, 7.0, PANEL, 1.0);
+        c.border(r, 7.0, MINT, 1.0);
+        let width = r.right - r.left;
+        if width < UPDATE_HINT_WIDTH {
+            c.text(
+                "업데이트 가능",
+                area(r.left, r.top + 2.0, width, 18.0),
+                &g.label,
+                MINT,
+            );
+            c.text(tag, area(r.left, r.top + 21.0, width, 17.0), &g.small, TEXT);
+        } else {
+            let font = if height < 27.0 { &g.small } else { &g.label };
+            c.text(&format!("{tag} 업데이트 가능"), r, font, MINT);
+        }
+        c.transform(Matrix3x2::identity());
+    }
+
+    pub fn selection_buttons(
+        &self,
+        bounds: Rect,
+        corner: Point,
+        dpi: f32,
+    ) -> [(Action, Rect); 2] {
         // 세로 모니터에서도 메뉴 옆에 두 버튼이 모두 들어가도록 맞춘다.
         let left = self.origin.x.floor() as i32;
         let right = (self.origin.x + (WIDTH * self.scale) as f64).ceil() as i32;
@@ -428,7 +551,9 @@ impl Toolbar {
         Some(
             self.buttons
                 .iter()
-                .find(|(_, r)| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+                .find(|(_, r)| {
+                    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+                })
                 .map_or(Action::MoveToolbar, |(action, _)| *action),
         )
     }
@@ -497,7 +622,8 @@ impl Toolbar {
             M11: self.scale,
             M22: self.scale,
             M31: (self.origin.x - bounds.left as f64) as f32,
-            M32: (self.origin.y - bounds.top as f64) as f32 + CAPTION_HEIGHT * self.scale,
+            M32: (self.origin.y - bounds.top as f64) as f32
+                + CAPTION_HEIGHT * self.scale,
             ..Default::default()
         });
         c.text("Picagil", area(38.0, 9.0, 63.0, 34.0), &g.heading, TEXT);
@@ -580,7 +706,12 @@ impl Toolbar {
                         0xffffff
                     };
                     c.line((cx - 4.0, cy), (cx - 1.0, cy + 3.0), check, 1.8);
-                    c.line((cx - 2.0, cy + 3.0), (cx + 4.0, cy - 3.0), check, 1.8);
+                    c.line(
+                        (cx - 2.0, cy + 3.0),
+                        (cx + 4.0, cy - 3.0),
+                        check,
+                        1.8,
+                    );
                 }
                 continue;
             }
@@ -604,9 +735,12 @@ impl Toolbar {
             }
             match action {
                 Action::Update => c.text("업데이트", r, &g.small, MINT),
-                Action::Shortcuts => {
-                    c.text("단축키 설정", r, &g.small, if hover { MINT } else { TEXT })
-                }
+                Action::Shortcuts => c.text(
+                    "단축키 설정",
+                    r,
+                    &g.small,
+                    if hover { MINT } else { TEXT },
+                ),
                 Action::ResetZoom => c.text(
                     &format!("{:.0}%", editor.view.zoom() * 100.0),
                     r,
@@ -615,7 +749,12 @@ impl Toolbar {
                 ),
                 Action::Tool(Tool::Select) => {
                     corners(c, 34.0, cy, fg);
-                    c.text("영역 선택", area(47.0, r.top, 72.0, 40.0), &g.label, fg);
+                    c.text(
+                        "영역 선택",
+                        area(47.0, r.top, 72.0, 40.0),
+                        &g.label,
+                        fg,
+                    );
                     c.text("S", area(132.0, r.top, 33.0, 40.0), &g.small, fg);
                 }
                 Action::Tool(Tool::Text) => {
@@ -631,7 +770,12 @@ impl Toolbar {
                 }
                 Action::Tool(tool) => {
                     let name = tool_icon(c, tool, cx, r.top + 17.5, fg);
-                    c.text(name, area(r.left, r.top + 29.0, 75.0, 20.0), &g.label, fg);
+                    c.text(
+                        name,
+                        area(r.left, r.top + 29.0, 75.0, 20.0),
+                        &g.label,
+                        fg,
+                    );
                 }
                 Action::Width(w) => c.panel(
                     area(cx - 13.0, cy - w as f32 / 2.0, 26.0, w as f32),
@@ -640,11 +784,18 @@ impl Toolbar {
                     1.0,
                 ),
                 Action::Font => {
-                    c.text(&style.font, area(20.0, r.top, 124.0, 32.0), &g.label, fg);
+                    c.text(
+                        &style.font,
+                        area(20.0, r.top, 124.0, 32.0),
+                        &g.label,
+                        fg,
+                    );
                     c.line((149.0, cy - 2.0), (154.0, cy + 3.0), SUBTLE, 1.7);
                     c.line((153.5, cy + 3.0), (159.0, cy - 2.0), SUBTLE, 1.7);
                 }
-                Action::Size(0) => c.text(&format!("{} px", style.size), r, &g.label, fg),
+                Action::Size(0) => {
+                    c.text(&format!("{} px", style.size), r, &g.label, fg)
+                }
                 Action::Size(change) => {
                     c.line((cx - 5.0, cy), (cx + 5.0, cy), fg, 1.8);
                     if change > 0 {
@@ -654,16 +805,28 @@ impl Toolbar {
                 Action::Bold => c.text("B", r, &g.heading, fg),
                 Action::Italic => {
                     for (dx, dy) in [(2.0, -6.0), (-2.0, 6.0)] {
-                        c.line((cx + dx - 4.0, cy + dy), (cx + dx + 4.0, cy + dy), fg, 1.8);
+                        c.line(
+                            (cx + dx - 4.0, cy + dy),
+                            (cx + dx + 4.0, cy + dy),
+                            fg,
+                            1.8,
+                        );
                     }
                     c.line((cx + 2.0, cy - 6.0), (cx - 2.0, cy + 6.0), fg, 2.2);
                 }
                 Action::Underline => {
-                    c.text("U", area(r.left, r.top - 2.0, 48.0, 32.0), &g.label, fg);
+                    c.text(
+                        "U",
+                        area(r.left, r.top - 2.0, 48.0, 32.0),
+                        &g.label,
+                        fg,
+                    );
                     c.line((cx - 6.0, cy + 7.0), (cx + 6.0, cy + 7.0), fg, 1.3);
                 }
                 Action::Align(align) => {
-                    for (i, width) in [16.0, 11.0, 16.0, 9.0].into_iter().enumerate() {
+                    for (i, width) in
+                        [16.0, 11.0, 16.0, 9.0].into_iter().enumerate()
+                    {
                         let x = match align {
                             TextAlign::Left => cx - 8.0,
                             TextAlign::Center => cx - width / 2.0,
@@ -675,12 +838,23 @@ impl Toolbar {
                 }
                 Action::FinishText => {
                     c.panel(r, 8.0, if hover { 0x285653 } else { ACTIVE }, 1.0);
-                    c.text("완료", area(20.0, r.top, 43.0, 34.0), &g.label, MINT);
-                    c.text("Enter", area(65.0, r.top, 42.0, 34.0), &g.small, MINT);
+                    c.text(
+                        "완료",
+                        area(20.0, r.top, 43.0, 34.0),
+                        &g.label,
+                        MINT,
+                    );
+                    c.text(
+                        "Enter",
+                        area(65.0, r.top, 42.0, 34.0),
+                        &g.small,
+                        MINT,
+                    );
                 }
                 Action::DeleteText => c.text("삭제", r, &g.label, 0xffaaa9),
                 Action::Undo | Action::Redo => {
-                    let direction = if action == Action::Undo { 1.0 } else { -1.0 };
+                    let direction =
+                        if action == Action::Undo { 1.0 } else { -1.0 };
                     let x = r.left + 10.0;
                     let points = [
                         (-5.0, -2.0),
@@ -718,7 +892,9 @@ impl Toolbar {
                         fg,
                     );
                 }
-                Action::SelectionCopyAndExit | Action::CopyOnly => unreachable!(),
+                Action::SelectionCopyAndExit | Action::CopyOnly => {
+                    unreachable!()
+                }
                 Action::Copy => {
                     let fill = if !enabled {
                         0x2c444a

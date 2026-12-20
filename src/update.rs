@@ -1,6 +1,10 @@
-use crate::record_dialog::{Dialog, enable, label, modal};
+use crate::{
+    record_dialog::{Dialog, enable, label, modal},
+    update_install::{self, InstalledUpdate},
+};
 use serde_json::Value;
 use std::{
+    task::Poll,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -8,7 +12,10 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+use windows::{
+    Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
+    core::{HSTRING, w},
+};
 
 #[path = "update_http.rs"]
 mod http;
@@ -16,8 +23,10 @@ mod http;
 const REPO: &str = "/repos/jinghaneyo/Picagil";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_SIZE: usize = 32 * 1024 * 1024;
-const ACCESS: &str = "GitHub에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.";
-const INVALID: &str = "릴리스의 Picagil.exe 파일 정보 또는 SHA-256 값이 올바르지 않습니다.";
+const ACCESS: &str =
+    "GitHub에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.";
+const INVALID: &str =
+    "릴리스의 Picagil.exe 파일 정보 또는 SHA-256 값이 올바르지 않습니다.";
 
 struct Release {
     tag: String,
@@ -45,8 +54,8 @@ pub(crate) fn version(s: &str) -> Result<[u16; 3], String> {
 }
 
 fn release(bytes: &[u8]) -> Result<Option<Release>, String> {
-    let data: Value =
-        serde_json::from_slice(bytes).map_err(|_| "GitHub 응답을 확인할 수 없습니다.")?;
+    let data: Value = serde_json::from_slice(bytes)
+        .map_err(|_| "GitHub 응답을 확인할 수 없습니다.")?;
     if data["draft"] != false || data["prerelease"] != false {
         return Err("정식 릴리스만 지원합니다.".into());
     }
@@ -61,9 +70,9 @@ fn release(bytes: &[u8]) -> Result<Option<Release>, String> {
     let file = data["assets"]
         .as_array()
         .and_then(|assets| {
-            assets
-                .iter()
-                .find(|a| a["name"] == "Picagil.exe" && a["state"] == "uploaded")
+            assets.iter().find(|a| {
+                a["name"] == "Picagil.exe" && a["state"] == "uploaded"
+            })
         })
         .ok_or("새 버전에 Picagil.exe 파일이 없습니다.")?;
     let asset = file["id"].as_u64().filter(|n| *n != 0).ok_or(INVALID)?;
@@ -96,7 +105,9 @@ impl Request {
         match self {
             Self::Latest => (format!("{REPO}/releases/latest"), 1024 * 1024),
             Self::AccessCheck => (REPO.to_owned(), 1024 * 1024),
-            Self::Download(r) => (format!("{REPO}/releases/assets/{}", r.asset), r.size),
+            Self::Download(r) => {
+                (format!("{REPO}/releases/assets/{}", r.asset), r.size)
+            }
         }
     }
 }
@@ -149,9 +160,28 @@ impl Fetch {
     }
 }
 
+pub(crate) struct StartupCheck(Fetch);
+
+impl StartupCheck {
+    pub(crate) fn start() -> Result<Self, String> {
+        Fetch::start(Request::Latest).map(Self)
+    }
+
+    pub(crate) fn poll(&mut self) -> Poll<Option<String>> {
+        match self.0.poll() {
+            Ok(None) => Poll::Pending,
+            Ok(Some(http::Response { status: 200, bytes })) => {
+                Poll::Ready(release(&bytes).ok().flatten().map(|r| r.tag))
+            }
+            _ => Poll::Ready(None),
+        }
+    }
+}
+
 struct Update {
     job: Option<Fetch>,
     offer: Option<Release>,
+    installed: Option<(InstalledUpdate, String)>,
 }
 
 impl Update {
@@ -169,10 +199,21 @@ impl Update {
                 return Ok(());
             }
             403 | 429 => {
-                return Err("GitHub 요청이 제한되었습니다. 잠시 후 다시 시도하세요.".into());
+                return Err(
+                    "GitHub 요청이 제한되었습니다. 잠시 후 다시 시도하세요."
+                        .into(),
+                );
             }
-            404 => return Err("공개 저장소 또는 릴리스 파일을 찾을 수 없습니다.".into()),
-            _ => return Err(format!("GitHub 요청에 실패했습니다. HTTP {status}")),
+            404 => {
+                return Err(
+                    "공개 저장소 또는 릴리스 파일을 찾을 수 없습니다.".into()
+                );
+            }
+            _ => {
+                return Err(format!(
+                    "GitHub 요청에 실패했습니다. HTTP {status}"
+                ));
+            }
         }
         match &job.request {
             Request::AccessCheck => {
@@ -193,7 +234,7 @@ impl Update {
                         h,
                         1330,
                         &format!(
-                            "Picagil.exe  ·  {:.2} MB\n현재 파일은 백업하고 다음 실행부터 새 버전을 사용합니다.\n작업 중인 화면은 그대로 유지됩니다.",
+                            "Picagil.exe  ·  {:.2} MB\n현재 파일은 백업합니다.\n설치가 끝나면 재시작 여부를 선택할 수 있습니다.",
                             r.size as f64 / 1048576.
                         ),
                     );
@@ -207,16 +248,9 @@ impl Update {
                 if bytes.len() != r.size {
                     return Err(INVALID.into());
                 }
-                crate::update_install::install(&bytes, &r.digest, r.version)?;
-                label(h, 1320, "업데이트 완료");
-                label(
-                    h,
-                    1330,
-                    &format!(
-                        "다음 실행부터 {} 버전을 사용합니다.\n이전 버전은 같은 폴더에 백업했습니다.",
-                        r.tag
-                    ),
-                );
+                let installed =
+                    update_install::install(&bytes, &r.digest, r.version)?;
+                self.installed = Some((installed, r.tag.clone()));
             }
         }
         self.job = None;
@@ -230,7 +264,9 @@ impl Update {
                 label(
                     h,
                     1330,
-                    &format!("현재 버전  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil"),
+                    &format!(
+                        "현재 버전  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil"
+                    ),
                 );
                 if unsafe { SetTimer(Some(h), 1, 120, None) } == 0 {
                     return Err("업데이트 창을 초기화하지 못했습니다.".into());
@@ -279,8 +315,8 @@ impl Dialog for Update {
                 unsafe {
                     MessageBoxW(
                         Some(h),
-                        &windows::core::HSTRING::from(error),
-                        windows::core::w!("Picagil · 업데이트"),
+                        &HSTRING::from(error),
+                        w!("Picagil · 업데이트"),
                         MB_OK | MB_ICONERROR,
                     );
                 }
@@ -293,19 +329,31 @@ impl Dialog for Update {
                 let _ = KillTimer(Some(h), 1);
             }
         }
-        Ok(false)
+        Ok(self.installed.is_some())
     }
 }
 
-pub fn show(owner: HWND) -> Result<(), String> {
-    modal(
-        Some(owner),
-        106,
-        &mut Update {
-            job: None,
-            offer: None,
-        },
-    )
+pub fn show(owner: HWND) -> Result<Option<InstalledUpdate>, String> {
+    let mut update = Update {
+        job: None,
+        offer: None,
+        installed: None,
+    };
+    modal(Some(owner), 106, &mut update)?;
+    let Some((installed, tag)) = update.installed else {
+        return Ok(None);
+    };
+    let choice = unsafe {
+        MessageBoxW(
+            Some(owner),
+            &HSTRING::from(format!(
+                "{tag} 업데이트가 완료되었습니다.\n\n지금 Picagil을 재시작하시겠습니까?\n재시작하면 현재 편집 내용은 사라집니다."
+            )),
+            w!("Picagil · 업데이트 완료"),
+            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
+        )
+    };
+    Ok((choice == IDYES).then_some(installed))
 }
 
 #[cfg(test)]
@@ -314,6 +362,39 @@ mod tests {
     use serde_json::json;
     fn fixture() -> Value {
         json!({"tag_name":"v9.10.0","draft":false,"prerelease":false,"assets":[{"name":"Picagil.exe","id":42,"size":1234,"state":"uploaded","digest":format!("sha256:{}","a".repeat(64))}]})
+    }
+
+    #[test]
+    fn startup_check_only_reports_installable_new_releases() {
+        let mut current = fixture();
+        current["tag_name"] = json!(format!("v{CURRENT}"));
+        let mut invalid = fixture();
+        invalid["assets"] = json!([]);
+        for (status, data, expected) in [
+            (200, fixture(), Some("v9.10.0")),
+            (200, current, None),
+            (200, invalid, None),
+            (429, fixture(), None),
+        ] {
+            let mut check = StartupCheck(Fetch {
+                started: Instant::now(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                worker: Some(thread::spawn(move || {
+                    Ok(http::Response {
+                        status,
+                        bytes: data.to_string().into_bytes(),
+                    })
+                })),
+                request: Request::Latest,
+            });
+            loop {
+                if let Poll::Ready(tag) = check.poll() {
+                    assert_eq!(tag.as_deref(), expected);
+                    break;
+                }
+                thread::yield_now();
+            }
+        }
     }
     #[test]
     fn accepts_only_newer_stable_versions() {

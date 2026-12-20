@@ -1,6 +1,8 @@
 use super::*;
 use crate::toolbar::{Action, Toolbar};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+};
 
 struct Apartment;
 impl Apartment {
@@ -46,7 +48,9 @@ fn wic_output_is_pixel_identical_when_drawing_zoomed_and_selecting_backwards() {
     let g = Graphics::new().unwrap();
     let bounds = Rect::new(0, 0, 900, 600);
     let mut tile = solid(bounds, [252, 251, 250, 0]);
-    for (x, y, color) in [(100, 60, 1), (400, 60, 2), (100, 236, 3), (400, 236, 4)] {
+    for (x, y, color) in
+        [(100, 60, 1), (400, 60, 2), (100, 236, 3), (400, 236, 4)]
+    {
         tile.pixels[(y * 900 + x) * 4] = color;
     }
     let tiles = [tile];
@@ -108,12 +112,20 @@ fn right_menu_scales_and_top_center_stays_available_for_drawing() {
         (Rect::new(-1920, -200, 0, 880), 1.5),
         (Rect::new(0, 0, 1024, 600), 2.0),
     ] {
-        let top = Point::new((bounds.left + bounds.width() / 2) as f64, bounds.top as f64);
-        for (text_mode, editing) in [(false, false), (true, false), (true, true)] {
+        let top = Point::new(
+            (bounds.left + bounds.width() / 2) as f64,
+            bounds.top as f64,
+        );
+        for (text_mode, editing) in
+            [(false, false), (true, false), (true, true)]
+        {
             let mut toolbar = Toolbar::new(bounds, dpi);
             toolbar.update(bounds, dpi, text_mode, editing);
             for i in 0..84 {
-                assert_eq!(toolbar.hit(Point::new(top.x, top.y + i as f64)), None);
+                assert_eq!(
+                    toolbar.hit(Point::new(top.x, top.y + i as f64)),
+                    None
+                );
             }
             let mut live = None;
             let mut record = None;
@@ -126,12 +138,15 @@ fn right_menu_scales_and_top_center_stays_available_for_drawing() {
                         Some(Action::Live) => live = Some(p),
                         Some(Action::Record) => record = Some(p),
                         Some(Action::Close) => close = Some(p),
-                        Some(Action::Copy | Action::FinishText) => copy = Some(p),
+                        Some(Action::Copy | Action::FinishText) => {
+                            copy = Some(p)
+                        }
                         _ => {}
                     }
                 }
             }
-            let (live, close, copy) = (live.unwrap(), close.unwrap(), copy.unwrap());
+            let (live, close, copy) =
+                (live.unwrap(), close.unwrap(), copy.unwrap());
             let record = record.unwrap();
             assert!(live.x < record.x && record.x < close.x);
             assert_eq!(live.y, close.y);
@@ -213,7 +228,9 @@ fn moving_menu_between_displays_keeps_it_reachable_and_allows_cancel() {
 fn selection_buttons_fit_beside_portrait_toolbar() {
     let bounds = Rect::new(0, 0, 720, 1280);
     let toolbar = Toolbar::new(bounds, 2.0);
-    for (_, r) in toolbar.selection_buttons(bounds, Point::new(300.0, 400.0), 2.0) {
+    for (_, r) in
+        toolbar.selection_buttons(bounds, Point::new(300.0, 400.0), 2.0)
+    {
         assert_eq!(r.intersection(bounds), Some(r));
         assert_eq!(
             toolbar.hit(Point::new((r.right - 1) as f64, r.top as f64)),
@@ -226,7 +243,8 @@ fn selection_buttons_fit_beside_portrait_toolbar() {
 fn clipboard_error_stays_above_selection_buttons() {
     let bounds = Rect::new(0, 0, 1280, 800);
     let toolbar = Toolbar::new(bounds, 1.0);
-    let buttons = toolbar.selection_buttons(bounds, Point::new(800.0, 780.0), 1.0);
+    let buttons =
+        toolbar.selection_buttons(bounds, Point::new(800.0, 780.0), 1.0);
     let top = buttons[0].1.top;
     let (scale, notice) = toolbar.notice_layout(bounds, Some(top));
     assert!(notice.bottom * scale < top as f32);
@@ -242,12 +260,20 @@ fn clipboard_error_does_not_cover_toolbar_or_close_button() {
     ] {
         let toolbar = Toolbar::new(bounds, dpi);
         let (scale, r) = toolbar.notice_layout(bounds, None);
-        assert!(r.left >= 0.0 && r.top >= 0.0 && r.right > r.left && r.bottom > r.top);
+        assert!(
+            r.left >= 0.0
+                && r.top >= 0.0
+                && r.right > r.left
+                && r.bottom > r.top
+        );
         assert!(r.right * scale <= bounds.width() as f32);
         assert!(r.bottom * scale <= bounds.height() as f32);
         for y in (r.top * scale) as i32..(r.bottom * scale).ceil() as i32 {
             for x in (r.left * scale) as i32..(r.right * scale).ceil() as i32 {
-                let p = Point::new((bounds.left + x) as f64, (bounds.top + y) as f64);
+                let p = Point::new(
+                    (bounds.left + x) as f64,
+                    (bounds.top + y) as f64,
+                );
                 assert_eq!(toolbar.hit(p), None, "{bounds:?} {p:?}");
             }
         }
@@ -258,8 +284,12 @@ fn offscreen(g: &Graphics, bounds: Rect, draw: impl FnOnce(Preview)) -> Image {
     let (width, height) = (bounds.width() as u32, bounds.height() as u32);
     let mut pixels = vec![0; (width * height * 4) as usize];
     unsafe {
-        let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
+        let wic: IWICImagingFactory = CoCreateInstance(
+            &CLSID_WICImagingFactory,
+            None,
+            CLSCTX_INPROC_SERVER,
+        )
+        .unwrap();
         let bitmap = wic
             .CreateBitmap(
                 width,
@@ -295,6 +325,88 @@ fn offscreen(g: &Graphics, bounds: Rect, draw: impl FnOnce(Preview)) -> Image {
         height,
         pixels,
     }
+}
+
+#[test]
+fn update_hint_follows_toolbar_without_intercepting_input() {
+    let _apartment = Apartment::new();
+    let g = Graphics::new().unwrap();
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let mut toolbar = Toolbar::new(bounds, 1.0);
+    let paint = |toolbar: &Toolbar, bounds: Rect, editor: &Editor| {
+        offscreen(&g, bounds, |preview| {
+            preview
+                .canvas
+                .draw(|c| {
+                    c.fill(
+                        area(
+                            0.0,
+                            0.0,
+                            bounds.width() as f32,
+                            bounds.height() as f32,
+                        ),
+                        0xffffff,
+                        1.0,
+                    );
+                    toolbar.paint_update_hint(c, &g, editor, "v9.10.0");
+                    Ok(())
+                })
+                .unwrap();
+        })
+    };
+    let mut editor = Editor::new(vec![bounds]);
+    assert_eq!(
+        at(&paint(&toolbar, bounds, &editor), 866, 673),
+        [42, 31, 25, 255]
+    );
+    assert_eq!(toolbar.hit(Point::new(866.0, 673.0)), None);
+    editor.selection = Some(Rect::new(900, 500, 1041, 654));
+    assert_eq!(at(&paint(&toolbar, bounds, &editor), 902, 670), [255; 4]);
+    editor.selection = None;
+
+    toolbar.begin_move(Point::new(1090.0, 115.0));
+    toolbar.move_to(Point::new(10.0, 115.0), bounds, 1.0);
+    toolbar.end_move();
+    assert_eq!(
+        at(&paint(&toolbar, bounds, &editor), 202, 673),
+        [42, 31, 25, 255]
+    );
+    toolbar.visible = false;
+    assert_eq!(at(&paint(&toolbar, bounds, &editor), 202, 673), [255; 4]);
+
+    let portrait = Rect::new(0, 0, 720, 1280);
+    let mut toolbar = Toolbar::new(portrait, 2.0);
+    assert_eq!(
+        at(&paint(&toolbar, portrait, &editor), 30, 1168),
+        [42, 31, 25, 255]
+    );
+    toolbar.begin_move(Point::new(340.0, 70.0));
+    toolbar.move_to(Point::new(196.0, 70.0), portrait, 2.0);
+    toolbar.end_move();
+    assert_eq!(
+        at(&paint(&toolbar, portrait, &editor), 220, 1260),
+        [42, 31, 25, 255]
+    );
+
+    let portrait = Rect::new(0, 0, 1080, 1920);
+    let mut toolbar = Toolbar::new(portrait, 2.0);
+    toolbar.begin_move(Point::new(700.0, 390.0));
+    toolbar.move_to(Point::new(376.0, 390.0), portrait, 2.0);
+    toolbar.end_move();
+    assert_eq!(
+        at(&paint(&toolbar, portrait, &editor), 20, 1507),
+        [42, 31, 25, 255]
+    );
+
+    let narrow = Rect::new(0, 0, 400, 800);
+    let mut toolbar = Toolbar::new(narrow, 1.0);
+    toolbar.begin_move(Point::new(210.0, 115.0));
+    toolbar.move_to(Point::new(118.0, 115.0), narrow, 1.0);
+    toolbar.end_move();
+    assert_eq!(
+        at(&paint(&toolbar, narrow, &editor), 138, 715),
+        [42, 31, 25, 255]
+    );
 }
 
 #[test]
@@ -374,7 +486,8 @@ fn directwrite_wraps_korean_and_maps_utf16_caret_and_alignment() {
 }
 
 #[test]
-fn text_copy_excludes_edit_ui_and_matches_after_pan_zoom_and_reverse_selection() {
+fn text_copy_excludes_edit_ui_and_matches_after_pan_zoom_and_reverse_selection()
+{
     use picagil::model::TextAlign;
     let _apartment = Apartment::new();
     let g = Graphics::new().unwrap();
@@ -382,7 +495,8 @@ fn text_copy_excludes_edit_ui_and_matches_after_pan_zoom_and_reverse_selection()
     let background = [255, 255, 255, 0];
     let tiles = [solid(bounds, background)];
     let mut editor = Editor::new(vec![bounds]);
-    let mut first = sample_text(Rect::new(90, 80, 362, 174), "도움말\r\n위치 확인");
+    let mut first =
+        sample_text(Rect::new(90, 80, 362, 174), "도움말\r\n위치 확인");
     first.style.bold = true;
     first.style.color = 0xd41622;
     let mut second = sample_text(Rect::new(103, 178, 390, 220), "다음 상자");

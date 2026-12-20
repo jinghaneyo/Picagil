@@ -1,4 +1,4 @@
-use std::{cell::RefCell, time::Instant};
+use std::{cell::RefCell, task::Poll, time::Instant};
 
 use picagil::{
     clipboard::{CopyError, PreparedDib},
@@ -8,7 +8,9 @@ use picagil::{
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM},
-        Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, UpdateWindow},
+        Graphics::Gdi::{
+            BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT, UpdateWindow,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             HiDpi::GetDpiForWindow,
@@ -29,6 +31,8 @@ use crate::{
     shortcuts::Shortcuts,
     text_box::{Grip, MAX_FONT, MIN_FONT, TextDrag},
     toolbar::{Action, Toolbar},
+    update::StartupCheck,
+    update_install::InstalledUpdate,
 };
 
 #[path = "text_session.rs"]
@@ -38,6 +42,7 @@ use text_session::ActiveText;
 const RETRY_TIMER: usize = 1;
 const CARET_TIMER: usize = 2;
 const SPLASH_TIMER: usize = 3;
+const UPDATE_TIMER: usize = 4;
 const SPLASH_MS: u32 = 1_000;
 const SHOW_SETTINGS: u32 = WM_APP + 11;
 const CLASS: windows::core::PCWSTR = w!("PicagilOverlay");
@@ -124,6 +129,8 @@ struct Session {
     toolbar: Toolbar,
     publish: Publish,
     pending: Option<PendingCopy>,
+    update_check: Option<StartupCheck>,
+    update_available: Option<String>,
     notice: Option<String>,
     fatal: Option<String>,
     closing: bool,
@@ -134,7 +141,9 @@ pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
         .map_err(|e| format!("편집 창을 준비하지 못했습니다. {e}"))?;
     match Shortcuts::load() {
         Ok(keys) => session.shortcuts = keys,
-        Err(reason) => session.notice = Some(format!("기본 단축키를 사용합니다. {reason}")),
+        Err(reason) => {
+            session.notice = Some(format!("기본 단축키를 사용합니다. {reason}"))
+        }
     }
     let windows: Vec<_> = session.monitors.iter().map(|m| m.window.0).collect();
     let active = session.owner();
@@ -149,6 +158,15 @@ pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
             let _ = UpdateWindow(hwnd);
         }
     }
+    SESSION.with(|cell| {
+        if let Some(app) = cell.borrow_mut().as_mut()
+            && !app.closing
+            && let Ok(check) = StartupCheck::start()
+            && unsafe { SetTimer(Some(active), UPDATE_TIMER, 200, None) } != 0
+        {
+            app.update_check = Some(check);
+        }
+    });
     let mut message = MSG::default();
     let mut result = Ok(());
     loop {
@@ -191,14 +209,18 @@ fn dispatch_input(message: &mut MSG) {
     let mut translate = true;
     if matches!(
         message.message,
-        WM_KEYDOWN | WM_KEYUP | WM_CHAR | WM_IME_CHAR | WM_SYSKEYDOWN | WM_SYSKEYUP
+        WM_KEYDOWN
+            | WM_KEYUP
+            | WM_CHAR
+            | WM_IME_CHAR
+            | WM_SYSKEYDOWN
+            | WM_SYSKEYUP
     ) {
         let (overlay, input) = SESSION.with(|cell| {
             let session = cell.borrow();
-            let Some(app) = session
-                .as_ref()
-                .filter(|s| !s.closing && s.dialog.is_none() && s.live.is_none())
-            else {
+            let Some(app) = session.as_ref().filter(|s| {
+                !s.closing && s.dialog.is_none() && s.live.is_none()
+            }) else {
                 return (false, None);
             };
             (
@@ -219,10 +241,12 @@ fn dispatch_input(message: &mut MSG) {
             let ctrl = down(VK_CONTROL);
             let shift = down(VK_SHIFT);
             let alt = down(VK_MENU)
-                || (message.message == WM_SYSKEYDOWN && message.lParam.0 & (1 << 29) != 0);
+                || (message.message == WM_SYSKEYDOWN
+                    && message.lParam.0 & (1 << 29) != 0);
             // 문자 변환 전에 처리해 글상자에 단축키의 제어 문자가 남지 않게 한다.
             // 편집 중에는 일반 문자, Shift 입력과 AltGr 조합을 입력기에 맡긴다.
-            let text_clipboard = ctrl && !shift && !alt && [VK_C, VK_X, VK_V].contains(&key);
+            let text_clipboard =
+                ctrl && !shift && !alt && [VK_C, VK_X, VK_V].contains(&key);
             let editing_text = input.is_some()
                 && !(VK_F1.0..=VK_F12.0).contains(&key.0)
                 && ((!ctrl && !alt) || (ctrl && alt) || text_clipboard);
@@ -234,7 +258,9 @@ fn dispatch_input(message: &mut MSG) {
                     let Some(app) = session.as_mut() else {
                         return false;
                     };
-                    let Some(index) = app.shortcuts.lookup(key.0, ctrl, shift, alt) else {
+                    let Some(index) =
+                        app.shortcuts.lookup(key.0, ctrl, shift, alt)
+                    else {
                         return false;
                     };
                     if message.lParam.0 & (1 << 30) == 0
@@ -252,9 +278,12 @@ fn dispatch_input(message: &mut MSG) {
                 let fixed = match (input.is_some(), ctrl) {
                     _ if [VK_RETURN, VK_ESCAPE, VK_TAB].contains(&key) => true,
                     (true, true) => {
-                        [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key)
+                        [VK_A, VK_B, VK_I, VK_U, VK_Y, VK_Z, VK_0, VK_NUMPAD0]
+                            .contains(&key)
                     }
-                    (false, true) => [VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key),
+                    (false, true) => {
+                        [VK_Y, VK_Z, VK_0, VK_NUMPAD0].contains(&key)
+                    }
                     (false, false) => !shift && [VK_T, VK_S].contains(&key),
                     _ => false,
                 };
@@ -293,7 +322,9 @@ impl Session {
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
             lpszClassName: CLASS,
-            hIcon: unsafe { LoadIconW(Some(instance), windows::core::PCWSTR(101 as _))? },
+            hIcon: unsafe {
+                LoadIconW(Some(instance), windows::core::PCWSTR(101 as _))?
+            },
             hInstance: instance,
             ..Default::default()
         };
@@ -319,7 +350,8 @@ impl Session {
                     None,
                 )?
             });
-            let dpi = unsafe { GetDpiForWindow(window.0) }.max(96) as f32 / 96.0;
+            let dpi =
+                unsafe { GetDpiForWindow(window.0) }.max(96) as f32 / 96.0;
             let preview = Preview::new(&graphics, window.0, bounds, false)
                 .or_else(|_| Preview::new(&graphics, window.0, bounds, true))?;
             monitors.push(Monitor {
@@ -329,7 +361,8 @@ impl Session {
                 dpi,
             });
         }
-        let toolbar = Toolbar::new(monitors[primary].bounds, monitors[primary].dpi);
+        let toolbar =
+            Toolbar::new(monitors[primary].bounds, monitors[primary].dpi);
         let editor = Editor::new(tiles.iter().map(|t| t.bounds).collect());
         Ok(Self {
             active: None,
@@ -350,6 +383,8 @@ impl Session {
             toolbar,
             publish,
             pending: None,
+            update_check: None,
+            update_available: None,
             notice: None,
             fatal: None,
             closing: false,
@@ -369,7 +404,8 @@ impl Session {
     }
 
     fn move_toolbar(&mut self, point: Point) {
-        if let Some(m) = self.monitors.iter().find(|m| m.bounds.contains(point)) {
+        if let Some(m) = self.monitors.iter().find(|m| m.bounds.contains(point))
+        {
             self.toolbar.move_to(point, m.bounds, m.dpi);
             self.repaint();
         }
@@ -383,11 +419,23 @@ impl Session {
         }
     }
 
+    fn stop_update_check(&mut self) {
+        if self.update_check.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.owner()), UPDATE_TIMER);
+            }
+        }
+    }
+
     fn selection_buttons(&self) -> Option<(Rect, [(Action, Rect); 2])> {
         let selection = self.editor.copy_rect()?;
         let view = &self.editor.view;
-        let a = view.to_screen(Point::new(selection.left as f64, selection.top as f64));
-        let b = view.to_screen(Point::new(selection.right as f64, selection.bottom as f64));
+        let a = view
+            .to_screen(Point::new(selection.left as f64, selection.top as f64));
+        let b = view.to_screen(Point::new(
+            selection.right as f64,
+            selection.bottom as f64,
+        ));
         let screen = Rect::new(
             a.x.floor() as i32,
             a.y.floor() as i32,
@@ -431,7 +479,8 @@ impl Session {
         let monitor = &mut self.monitors[index];
         let bounds = monitor.bounds;
         let dpi = monitor.dpi;
-        let show_splash = index == self.primary && self.splash != Splash::Hidden;
+        let show_splash =
+            index == self.primary && self.splash != Splash::Hidden;
         let animated = match self.splash {
             Splash::Pending if show_splash => splash_animation_enabled(),
             Splash::Visible { animated, .. } => animated,
@@ -446,22 +495,38 @@ impl Session {
             _ => 0.5,
         };
         let paint_ui = |canvas: &crate::render::Canvas| {
+            if bounds == self.toolbar.bounds
+                && let Some(tag) = &self.update_available
+            {
+                self.toolbar
+                    .paint_update_hint(canvas, &self.graphics, &self.editor, tag);
+            }
             if let Some((host, buttons)) = buttons
                 && bounds == host
             {
-                self.toolbar
-                    .paint_selection_buttons(canvas, &self.graphics, bounds, buttons);
+                self.toolbar.paint_selection_buttons(
+                    canvas,
+                    &self.graphics,
+                    bounds,
+                    buttons,
+                );
             }
             if bounds != self.toolbar.bounds {
                 return;
             }
-            self.toolbar
-                .paint(canvas, &self.graphics, &self.editor, bounds, &style);
+            self.toolbar.paint(
+                canvas,
+                &self.graphics,
+                &self.editor,
+                bounds,
+                &style,
+            );
             if let Some(notice) = &self.notice {
                 let button_top = buttons
                     .filter(|(host, pair)| {
                         *host == bounds
-                            && pair[0].1.bottom > bounds.bottom - (60.0 * dpi).ceil() as i32
+                            && pair[0].1.bottom
+                                > bounds.bottom - (60.0 * dpi).ceil() as i32
                     })
                     .map(|(_, pair)| pair[0].1.top);
                 let (scale, r) = self.toolbar.notice_layout(bounds, button_top);
@@ -486,7 +551,8 @@ impl Session {
             .is_err()
         {
             // 장치가 사라지면 원본과 편집 상태를 유지한 채 소프트웨어 타깃으로 재생성한다.
-            monitor.preview = Preview::new(&self.graphics, monitor.window.0, bounds, true)?;
+            monitor.preview =
+                Preview::new(&self.graphics, monitor.window.0, bounds, true)?;
             monitor.preview.paint(
                 &self.graphics,
                 &self.tiles,
@@ -499,7 +565,10 @@ impl Session {
         // 첫 프레임을 그린 뒤부터 시간을 재고, 다시 그릴 때는 연장하지 않는다.
         if show_splash && self.splash == Splash::Pending {
             let interval = if animated { 20 } else { SPLASH_MS };
-            if unsafe { SetTimer(Some(self.owner()), SPLASH_TIMER, interval, None) } != 0 {
+            if unsafe {
+                SetTimer(Some(self.owner()), SPLASH_TIMER, interval, None)
+            } != 0
+            {
                 self.splash = Splash::Visible {
                     since: Instant::now(),
                     animated,
@@ -535,9 +604,30 @@ impl Session {
 
     fn close(&mut self) {
         self.closing = true;
+        self.stop_update_check();
         self.stop_retry();
         self.release_mouse();
         unsafe { PostQuitMessage(0) };
+    }
+
+    fn restart(&mut self, installed: InstalledUpdate) {
+        // 새 프로세스가 시작하며 캡처하는 화면에서 현재 편집 창을 제외한다.
+        for monitor in &self.monitors {
+            unsafe {
+                let _ = ShowWindow(monitor.window.0, SW_HIDE);
+            }
+        }
+        let launch = unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
+            .map_err(|e| e.to_string())
+            .and_then(|_| installed.restart());
+        match launch {
+            Ok(()) => self.close(),
+            Err(error) => {
+                self.notice =
+                    Some(format!("업데이트 완료 · 재시작 실패: {error}"));
+                self.show_editor();
+            }
+        }
     }
 
     fn stop_retry(&mut self) {
@@ -549,7 +639,8 @@ impl Session {
     }
 
     fn start_copy(&mut self, region: Rect, exit_after_copy: bool) {
-        if self.active.is_some() || self.interacting() || self.pending.is_some() {
+        if self.active.is_some() || self.interacting() || self.pending.is_some()
+        {
             return;
         }
         self.notice = None;
@@ -581,7 +672,8 @@ impl Session {
             Ok(()) => self.stop_retry(),
             Err(CopyError::Busy) => {
                 if copy.remaining > 0
-                    && unsafe { SetTimer(Some(owner), RETRY_TIMER, 60, None) } != 0
+                    && unsafe { SetTimer(Some(owner), RETRY_TIMER, 60, None) }
+                        != 0
                 {
                     copy.remaining -= 1;
                 } else {
@@ -609,7 +701,8 @@ impl Session {
     }
 
     fn enter_live(&mut self) {
-        let panel = match live_panel::create(self.owner(), self.toolbar.bounds) {
+        let panel = match live_panel::create(self.owner(), self.toolbar.bounds)
+        {
             Ok(hwnd) => Window(hwnd),
             Err(reason) => {
                 self.notice = Some(reason);
@@ -643,9 +736,8 @@ impl Session {
         }
         // 모든 모니터를 확보한 뒤에만 이전 작업을 새 원본으로 교체한다.
         self.finish_text(false);
-        let mut editor = Editor::new(tiles.iter().map(|t| t.bounds).collect());
-        editor.style = self.editor.style;
-        self.editor = editor;
+        self.editor
+            .reset_for_capture(tiles.iter().map(|t| t.bounds).collect());
         self.tiles = tiles;
         for m in &mut self.monitors {
             m.preview.clear_capture();
@@ -703,10 +795,15 @@ impl Session {
         if action == Action::Close {
             return self.close();
         }
-        if self.pending.is_some() || !self.toolbar.enabled(action, &self.editor) {
+        if self.pending.is_some() || !self.toolbar.enabled(action, &self.editor)
+        {
             return;
         }
         self.notice = None;
+        if action == Action::Update {
+            self.stop_update_check();
+            self.update_available = None;
+        }
         if action != Action::Record {
             self.record_checks = None;
         }
@@ -736,7 +833,15 @@ impl Session {
                 }
                 self.dialog = Some(action);
                 let host = self.toolbar_monitor().window.0;
-                if unsafe { PostMessageW(Some(host), SHOW_SETTINGS, WPARAM(0), LPARAM(0)) }.is_err()
+                if unsafe {
+                    PostMessageW(
+                        Some(host),
+                        SHOW_SETTINGS,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                }
+                .is_err()
                 {
                     self.dialog = None;
                     self.notice = Some("설정 창을 열 수 없습니다.".into());
@@ -750,7 +855,9 @@ impl Session {
             }),
             Action::Bold => self.change_font(|s| s.bold = !s.bold),
             Action::Italic => self.change_font(|s| s.italic = !s.italic),
-            Action::Underline => self.change_font(|s| s.underline = !s.underline),
+            Action::Underline => {
+                self.change_font(|s| s.underline = !s.underline)
+            }
             Action::Align(align) => self.change_font(|s| s.align = align),
             Action::FinishText => self.finish_text(true),
             Action::DeleteText => self.delete_text(),
@@ -769,7 +876,9 @@ impl Session {
                 }
                 return;
             }
-            Action::CopyFullScreen => return self.start_copy(self.editor.bounds(), true),
+            Action::CopyFullScreen => {
+                return self.start_copy(self.editor.bounds(), true);
+            }
             Action::MoveToolbar | Action::Close => return,
         }
         self.refocus_text();
@@ -822,11 +931,19 @@ impl Session {
         }
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
         match (key, ctrl) {
-            (k, true) if k == VK_Y.0 || (k == VK_Z.0 && shift) => self.action(Action::Redo),
+            (k, true) if k == VK_Y.0 || (k == VK_Z.0 && shift) => {
+                self.action(Action::Redo)
+            }
             (k, true) if k == VK_Z.0 => self.action(Action::Undo),
-            (k, true) if k == VK_0.0 || k == VK_NUMPAD0.0 => self.action(Action::ResetZoom),
-            (k, false) if k == VK_S.0 && !shift => self.action(Action::Tool(Tool::Select)),
-            (k, false) if k == VK_T.0 && !shift => self.action(Action::Tool(Tool::Text)),
+            (k, true) if k == VK_0.0 || k == VK_NUMPAD0.0 => {
+                self.action(Action::ResetZoom)
+            }
+            (k, false) if k == VK_S.0 && !shift => {
+                self.action(Action::Tool(Tool::Select))
+            }
+            (k, false) if k == VK_T.0 && !shift => {
+                self.action(Action::Tool(Tool::Text))
+            }
             (k, false) if k == VK_RETURN.0 => self.action(Action::Copy),
             (k, false) if k == VK_TAB.0 => self.toggle_toolbar(),
             _ => {}
@@ -834,7 +951,9 @@ impl Session {
     }
 
     fn set_cursor(&self, p: Point, dpi: f32) {
-        let id = if self.editor.panning() || self.toolbar.pressed == Some(Action::MoveToolbar) {
+        let id = if self.editor.panning()
+            || self.toolbar.pressed == Some(Action::MoveToolbar)
+        {
             IDC_SIZEALL
         } else if self.editor.dragging() {
             IDC_CROSS
@@ -854,7 +973,8 @@ impl Session {
                 Some(Grip::Resize(x, y)) if x == y => IDC_SIZENWSE,
                 Some(Grip::Resize(_, _)) => IDC_SIZENESW,
                 None if self.editor.tool == Tool::Text
-                    || (self.editor.tool != Tool::Select && self.editor.text_at(p).is_some()) =>
+                    || (self.editor.tool != Tool::Select
+                        && self.editor.text_at(p).is_some()) =>
                 {
                     IDC_IBEAM
                 }
@@ -952,7 +1072,9 @@ impl Session {
                     self.finish_text_drag();
                 } else if self.editor.dragging() {
                     self.editor.finish(p);
-                    if self.record_checks.is_some() && self.editor.copy_rect().is_some() {
+                    if self.record_checks.is_some()
+                        && self.editor.copy_rect().is_some()
+                    {
                         self.release_mouse();
                         self.action(Action::Record);
                         return;
@@ -979,8 +1101,23 @@ impl Session {
         if self.closing {
             return;
         }
+        if msg == WM_TIMER && wp.0 == UPDATE_TIMER && hwnd == self.owner() {
+            if let Some(check) = &mut self.update_check
+                && let Poll::Ready(tag) = check.poll()
+            {
+                self.stop_update_check();
+                if let Some(tag) = tag {
+                    self.update_available = Some(tag);
+                    self.repaint();
+                }
+            }
+            return;
+        }
         if let Some(panel) = &self.live {
-            if msg == LIVE_RESULT && hwnd == self.owner() && lp.0 == panel.0.0 as isize {
+            if msg == LIVE_RESULT
+                && hwnd == self.owner()
+                && lp.0 == panel.0.0 as isize
+            {
                 self.leave_live(wp.0 == 1);
                 return;
             }
@@ -988,16 +1125,20 @@ impl Session {
                 return;
             }
         }
-        if self.dialog.is_some() && !matches!(msg, WM_PAINT | WM_CLOSE | WM_DISPLAYCHANGE) {
+        if self.dialog.is_some()
+            && !matches!(msg, WM_PAINT | WM_CLOSE | WM_DISPLAYCHANGE)
+        {
             return;
         }
-        let Some(index) = self.monitors.iter().position(|m| m.window.0 == hwnd) else {
+        let Some(index) = self.monitors.iter().position(|m| m.window.0 == hwnd)
+        else {
             return;
         };
         match msg {
             WM_PAINT => {
                 if let Err(error) = self.paint(index) {
-                    self.fatal = Some(format!("화면을 그릴 수 없습니다. {error}"));
+                    self.fatal =
+                        Some(format!("화면을 그릴 수 없습니다. {error}"));
                     self.close();
                 }
             }
@@ -1014,7 +1155,9 @@ impl Session {
             EDIT_EVENT => self.text_event(lp.0, wp.0),
             WM_TIMER if wp.0 == SPLASH_TIMER && index == self.primary => {
                 if let Splash::Visible { since, animated } = self.splash {
-                    if !animated || since.elapsed().as_millis() >= u128::from(SPLASH_MS) {
+                    if !animated
+                        || since.elapsed().as_millis() >= u128::from(SPLASH_MS)
+                    {
                         self.dismiss_splash();
                     } else {
                         unsafe {
@@ -1049,13 +1192,17 @@ impl Session {
                     self.set_cursor(point(pt), self.monitors[index].dpi);
                 }
             }
-            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP | WM_RBUTTONDOWN
+            | WM_RBUTTONUP => {
                 let bounds = self.monitors[index].bounds;
                 let local = mouse_position(lp);
                 self.pointer(
                     hwnd,
                     msg,
-                    Point::new(local.x + bounds.left as f64, local.y + bounds.top as f64),
+                    Point::new(
+                        local.x + bounds.left as f64,
+                        local.y + bounds.top as f64,
+                    ),
                     self.monitors[index].dpi,
                 );
             }
@@ -1064,7 +1211,8 @@ impl Session {
                 let p = mouse_position(lp);
                 let hit = self.hit(p);
                 self.dismiss_splash();
-                if hit.is_some() || self.interacting() || self.pending.is_some() {
+                if hit.is_some() || self.interacting() || self.pending.is_some()
+                {
                     self.editor.clear_wheel();
                 } else {
                     self.editor.wheel(p, (wp.0 >> 16) as i16 as i32);
@@ -1112,8 +1260,9 @@ fn show_recording(hwnd: HWND) {
                     .all(|m| !unsafe { IsWindowVisible(m.window.0) }.as_bool())
             });
             if ready {
-                record_dialog::run(host, options, path)
-                    .map(|saved| saved.then(|| "녹화 파일을 저장했습니다.".to_string()))
+                record_dialog::run(host, options, path).map(|saved| {
+                    saved.then(|| "녹화 파일을 저장했습니다.".to_string())
+                })
             } else {
                 Err("편집 화면을 숨길 수 없습니다.".into())
             }
@@ -1162,6 +1311,7 @@ fn show_settings(hwnd: HWND) {
         Color(u32),
         Font(TextStyle),
         Shortcuts(Shortcuts),
+        Restart(InstalledUpdate),
     }
     let request = SESSION.with(|cell| {
         let session = cell.try_borrow().ok()?;
@@ -1191,11 +1341,12 @@ fn show_settings(hwnd: HWND) {
         return;
     }
     let chosen = if action == Action::Update {
-        crate::update::show(hwnd).map(|_| None)
+        crate::update::show(hwnd).map(|update| update.map(Choice::Restart))
     } else if action == Action::Shortcuts {
         shortcut_dialog::show(hwnd, shortcuts).map(|v| v.map(Choice::Shortcuts))
     } else if action == Action::PickColor {
-        dialogs::color(hwnd, color, &mut swatches).map(|rgb| rgb.map(Choice::Color))
+        dialogs::color(hwnd, color, &mut swatches)
+            .map(|rgb| rgb.map(Choice::Color))
     } else {
         dialogs::font(hwnd, &style).map(|font| font.map(Choice::Font))
     };
@@ -1210,9 +1361,14 @@ fn show_settings(hwnd: HWND) {
         }
         app.custom_colors = swatches;
         match chosen {
+            Ok(Some(Choice::Restart(installed))) => {
+                return app.restart(installed);
+            }
             Ok(Some(Choice::Shortcuts(keys))) => app.shortcuts = keys,
             Ok(Some(Choice::Color(rgb))) => app.action(Action::Color(rgb)),
-            Ok(Some(Choice::Font(font))) => app.change_font(|style| *style = font),
+            Ok(Some(Choice::Font(font))) => {
+                app.change_font(|style| *style = font)
+            }
             Ok(None) => {}
             Err(reason) => app.notice = Some(reason),
         }
@@ -1229,11 +1385,18 @@ fn mouse_position(lp: LPARAM) -> Point {
     Point::new(lp.0 as i16 as f64, (lp.0 >> 16) as i16 as f64)
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> LRESULT {
     // 시스템 메뉴가 없는 팝업에서도 닫기 명령과 Alt+F4가 같은 세션을 종료한다.
     let msg = match msg {
         WM_SYSCOMMAND if wp.0 & 0xfff0 == SC_CLOSE as usize => WM_CLOSE,
-        WM_SYSKEYDOWN if wp.0 == VK_F4.0 as usize && lp.0 & (1 << 29) != 0 => WM_CLOSE,
+        WM_SYSKEYDOWN if wp.0 == VK_F4.0 as usize && lp.0 & (1 << 29) != 0 => {
+            WM_CLOSE
+        }
         other => other,
     };
     match msg {
@@ -1243,9 +1406,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             show_settings(hwnd);
             return LRESULT(0);
         }
-        LIVE_RESULT | WM_PAINT | WM_CLOSE | WM_KEYDOWN | WM_TIMER | WM_CANCELMODE
-        | WM_CAPTURECHANGED | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP
-        | WM_MOUSEMOVE | WM_MOUSEWHEEL | WM_DISPLAYCHANGE | EDIT_EVENT => {}
+        LIVE_RESULT | WM_PAINT | WM_CLOSE | WM_KEYDOWN | WM_TIMER
+        | WM_CANCELMODE | WM_CAPTURECHANGED | WM_LBUTTONDOWN | WM_LBUTTONUP
+        | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEMOVE | WM_MOUSEWHEEL
+        | WM_DISPLAYCHANGE | EDIT_EVENT => {}
         WM_SETCURSOR if lp.0 as u16 == HTCLIENT as u16 => {}
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }

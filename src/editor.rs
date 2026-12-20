@@ -1,6 +1,7 @@
 use crate::model::{Annotation, Mark, Point, Rect, Style, TextBox, Tool};
 
-const ZOOMS: [f64; 11] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
+const ZOOMS: [f64; 11] =
+    [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 const ORIGINAL_ZOOM: usize = 3;
 
 // 변환 계산의 미세 오차만 정수 경계로 복원하고 실제 소수 좌표는 보존한다.
@@ -78,7 +79,7 @@ pub struct Editor {
     pub view: View,
     monitors: Vec<Rect>,
     bounds: Option<Rect>,
-    last_marking_tool: Tool,
+    last_marking_tool: Option<Tool>,
     drag: Option<Drag>,
     pan: Option<Pan>,
     history: Vec<Change>,
@@ -103,12 +104,19 @@ impl Editor {
             view: View::default(),
             monitors,
             bounds,
-            last_marking_tool: Tool::Rectangle,
+            last_marking_tool: None,
             drag: None,
             pan: None,
             history: Vec::new(),
             redo: Vec::new(),
         }
+    }
+
+    pub fn reset_for_capture(&mut self, monitors: Vec<Rect>) {
+        let mut editor = Self::new(monitors);
+        editor.style = self.style;
+        editor.last_marking_tool = self.last_marking_tool;
+        *self = editor;
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -118,7 +126,7 @@ impl Editor {
         }
         if tool != Tool::Select {
             self.selection = None;
-            self.last_marking_tool = tool;
+            self.last_marking_tool = Some(tool);
         }
         self.tool = tool;
     }
@@ -126,7 +134,11 @@ impl Editor {
     pub fn begin(&mut self, screen: Point) -> bool {
         self.clear_wheel();
         let source = self.view.to_source(screen);
-        if self.dragging() || self.panning() || self.tool == Tool::Text || !self.on_image(source) {
+        if self.dragging()
+            || self.panning()
+            || self.tool == Tool::Text
+            || !self.on_image(source)
+        {
             return false;
         }
         let previous_selection = if self.tool == Tool::Select {
@@ -170,7 +182,8 @@ impl Editor {
         if drag.mark.tool == Tool::Select {
             self.selection = self.selection_for(&drag.mark);
         } else if drag.mark.points.len() > 1
-            && (drag.mark.tool == Tool::Pen || drag.mark.points[0] != drag.mark.points[1])
+            && (drag.mark.tool == Tool::Pen
+                || drag.mark.points[0] != drag.mark.points[1])
         {
             let index = self.marks.len();
             self.marks.push(Annotation::Shape(drag.mark));
@@ -360,8 +373,12 @@ impl Editor {
             self.cancel_drag();
             false
         } else if self.tool == Tool::Select {
-            self.set_tool(self.last_marking_tool);
-            false
+            if let Some(tool) = self.last_marking_tool {
+                self.set_tool(tool);
+                false
+            } else {
+                self.selection.take().is_none()
+            }
         } else {
             true
         }
@@ -374,7 +391,9 @@ impl Editor {
             return;
         }
         let last_step = ZOOMS.len() - 1;
-        if (self.view.step == 0 && delta < 0) || (self.view.step == last_step && delta > 0) {
+        if (self.view.step == 0 && delta < 0)
+            || (self.view.step == last_step && delta > 0)
+        {
             self.clear_wheel();
             return;
         }
@@ -384,7 +403,8 @@ impl Editor {
         if steps == 0 {
             return;
         }
-        let next_step = (self.view.step as i64 + steps).clamp(0, last_step as i64) as usize;
+        let next_step =
+            (self.view.step as i64 + steps).clamp(0, last_step as i64) as usize;
         self.view.step = next_step;
         self.view.offset = Point::new(
             screen.x - self.view.zoom() * source.x,
@@ -478,9 +498,10 @@ mod tests {
     fn four_tools_snapshot_styles_and_undo_only_completed_mark() {
         let mut editor = editor();
         assert_eq!(editor.style, Style::default());
-        for (index, tool) in [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen]
-            .into_iter()
-            .enumerate()
+        for (index, tool) in
+            [Tool::Rectangle, Tool::Ellipse, Tool::Arrow, Tool::Pen]
+                .into_iter()
+                .enumerate()
         {
             editor.set_tool(tool);
             editor.style = Style {
@@ -655,7 +676,8 @@ mod tests {
     fn wheel_limits_discard_excess_and_outward_fractional_input() {
         let mut editor = editor();
         let pointer = Point::new(300.0, 200.0);
-        for (delta, limit, inward, next) in [(i32::MAX, 8.0, -120, 6.0), (i32::MIN, 0.25, 120, 0.5)]
+        for (delta, limit, inward, next) in
+            [(i32::MAX, 8.0, -120, 6.0), (i32::MIN, 0.25, 120, 0.5)]
         {
             editor.wheel(pointer, delta);
             assert_eq!(editor.view.zoom(), limit);
@@ -741,7 +763,8 @@ mod tests {
     #[test]
     fn wheel_round_trip_preserves_selection_columns_and_left_edge_marks() {
         let mut editor = Editor::new(vec![Rect::new(0, 0, 1920, 1080)]);
-        for (x, delta) in [(40.0, 120), (46.0, 120), (46.0, -120), (40.0, -120)] {
+        for (x, delta) in [(40.0, 120), (46.0, 120), (46.0, -120), (40.0, -120)]
+        {
             editor.wheel(Point::new(x, 60.0), delta);
         }
         assert_eq!(editor.view.zoom(), 1.0);
@@ -765,9 +788,11 @@ mod tests {
     fn repeated_wheel_round_trips_preserve_negative_and_both_axis_boundaries() {
         for sign in [-1.0, 1.0] {
             for swap_axes in [false, true] {
-                let mut editor = Editor::new(vec![Rect::new(-1920, -1080, 1920, 1080)]);
+                let mut editor =
+                    Editor::new(vec![Rect::new(-1920, -1080, 1920, 1080)]);
                 for _ in 0..16 {
-                    for (position, delta) in [(40.0, 120), (46.0, 120), (46.0, -120), (40.0, -120)]
+                    for (position, delta) in
+                        [(40.0, 120), (46.0, 120), (46.0, -120), (40.0, -120)]
                     {
                         let pointer = if swap_axes {
                             Point::new(sign * 60.0, sign * position)
@@ -781,7 +806,10 @@ mod tests {
                     let end = Point::new(-100.0, -60.0);
                     for (start, end) in [(start, end), (end, start)] {
                         select(&mut editor, start, end);
-                        assert_eq!(editor.copy_rect(), Some(Rect::new(-400, -236, -99, -59)));
+                        assert_eq!(
+                            editor.copy_rect(),
+                            Some(Rect::new(-400, -236, -99, -59))
+                        );
                         assert_eq!(editor.copy_rect().unwrap().width(), 301);
                         assert_eq!(editor.copy_rect().unwrap().height(), 177);
                     }
@@ -856,7 +884,8 @@ mod tests {
     }
 
     #[test]
-    fn mixed_annotation_history_restores_edited_and_deleted_text_at_its_index() {
+    fn mixed_annotation_history_restores_edited_and_deleted_text_at_its_index()
+    {
         let mut editor = editor();
         editor.set_tool(Tool::Rectangle);
         editor.begin(Point::new(10.0, 20.0));
@@ -1028,7 +1057,8 @@ mod tests {
     }
 
     #[test]
-    fn undo_redo_ignore_active_marking_selection_and_pan_without_consuming_history() {
+    fn undo_redo_ignore_active_marking_selection_and_pan_without_consuming_history()
+     {
         let mut editor = editor();
         editor.set_text(None, text_box("먼저"));
         editor.set_text(None, text_box("나중"));
@@ -1147,7 +1177,8 @@ mod tests {
     }
 
     #[test]
-    fn pan_blocks_conflicting_input_and_esc_restores_offset_without_losing_state() {
+    fn pan_blocks_conflicting_input_and_esc_restores_offset_without_losing_state()
+     {
         let mut editor = editor();
         editor.set_tool(Tool::Rectangle);
         editor.begin(Point::new(10.0, 20.0));
@@ -1188,7 +1219,10 @@ mod tests {
         assert_eq!(editor.selection, selection);
     }
 
-    fn check_pan_preserves_starting_offset_outside_zoom_bounds(bounds: Rect, sign: f64) {
+    fn check_pan_preserves_starting_offset_outside_zoom_bounds(
+        bounds: Rect,
+        sign: f64,
+    ) {
         let point = |x, y| Point::new(sign * x, sign * y);
         let mut editor = Editor::new(vec![bounds]);
         editor.wheel(point(100.0, 100.0), 360);
@@ -1227,12 +1261,20 @@ mod tests {
     }
 
     #[test]
-    fn pan_preserves_positive_starting_offset_after_pointer_anchored_zoom_out() {
-        check_pan_preserves_starting_offset_outside_zoom_bounds(Rect::new(0, 0, 1280, 800), 1.0);
+    fn pan_preserves_positive_starting_offset_after_pointer_anchored_zoom_out()
+    {
+        check_pan_preserves_starting_offset_outside_zoom_bounds(
+            Rect::new(0, 0, 1280, 800),
+            1.0,
+        );
     }
 
     #[test]
-    fn pan_preserves_negative_starting_offset_after_pointer_anchored_zoom_out() {
-        check_pan_preserves_starting_offset_outside_zoom_bounds(Rect::new(-1280, -800, 0, 0), -1.0);
+    fn pan_preserves_negative_starting_offset_after_pointer_anchored_zoom_out()
+    {
+        check_pan_preserves_starting_offset_outside_zoom_bounds(
+            Rect::new(-1280, -800, 0, 0),
+            -1.0,
+        );
     }
 }

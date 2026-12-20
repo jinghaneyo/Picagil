@@ -5,26 +5,62 @@ use std::mem::size_of;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use windows::Win32::Storage::FileSystem::{
-    FILE_SHARE_READ, GetFileVersionInfoSizeW, GetFileVersionInfoW, MoveFileW, VS_FIXEDFILEINFO,
-    VerQueryValueW,
+    FILE_SHARE_READ, GetFileVersionInfoSizeW, GetFileVersionInfoW, MoveFileW,
+    VS_FIXEDFILEINFO, VerQueryValueW,
 };
 use windows::core::{PCWSTR, w};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
+pub struct InstalledUpdate {
+    path: PathBuf,
+    digest: String,
+    size: usize,
+}
+
+impl InstalledUpdate {
+    pub fn restart(self) -> Result<(), String> {
+        // 사용자 응답을 기다리는 동안 파일이 바뀌었는지 확인하고 실행까지 잠금을 유지한다.
+        let mut locked = read_locked(&self.path)?;
+        let mut bytes = Vec::new();
+        (&mut locked)
+            .take(self.size as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| {
+                format!("재시작할 실행 파일을 읽지 못했습니다. {error}")
+            })?;
+        if bytes.len() != self.size
+            || validate_digest(&bytes, &self.digest).is_err()
+        {
+            return Err("교체된 실행 파일이 변경되었습니다.".into());
+        }
+        Command::new(&self.path)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        drop(locked);
+        Ok(())
+    }
+}
+
 /// 공식 릴리스에서 받은 실행 파일을 검증하고 현재 실행 파일을 교체한다.
 /// 백업은 실행 파일 옆의 `<실행파일명>.update-<고유값>.bak`에 보존한다.
 /// 경로 이동 직전에는 검증 핸들을 닫아야 하므로 사용자 소유 폴더에서 사용한다.
-pub fn install(bytes: &[u8], digest: &str, version: [u16; 3]) -> Result<(), String> {
+pub fn install(
+    bytes: &[u8],
+    digest: &str,
+    version: [u16; 3],
+) -> Result<InstalledUpdate, String> {
     validate_digest(bytes, digest)?;
     validate_pe(bytes)?;
-    let current = std::env::current_exe()
-        .map_err(|error| format!("현재 실행 파일 경로를 확인하지 못했습니다: {error}"))?;
+    let current = std::env::current_exe().map_err(|error| {
+        format!("현재 실행 파일 경로를 확인하지 못했습니다: {error}")
+    })?;
     let mut staged = StagedFile::create(&current)?;
     staged.write(bytes)?;
 
@@ -34,7 +70,9 @@ pub fn install(bytes: &[u8], digest: &str, version: [u16; 3]) -> Result<(), Stri
     (&mut locked)
         .take(bytes.len() as u64 + 1)
         .read_to_end(&mut saved)
-        .map_err(|error| format!("업데이트 임시 파일을 읽지 못했습니다: {error}"))?;
+        .map_err(|error| {
+            format!("업데이트 임시 파일을 읽지 못했습니다: {error}")
+        })?;
     if saved.len() != bytes.len() {
         return Err("저장된 업데이트 파일의 크기가 다릅니다.".into());
     }
@@ -56,7 +94,11 @@ pub fn install(bytes: &[u8], digest: &str, version: [u16; 3]) -> Result<(), Stri
 
     replace_with_backup(&current, &staged.path, move_no_replace)?;
     staged.owned = false;
-    Ok(())
+    Ok(InstalledUpdate {
+        path: current,
+        digest: digest.to_owned(),
+        size: bytes.len(),
+    })
 }
 
 fn validate_digest(bytes: &[u8], digest: &str) -> Result<(), String> {
@@ -74,7 +116,9 @@ fn validate_digest(bytes: &[u8], digest: &str) -> Result<(), String> {
 }
 
 fn validate_pe(bytes: &[u8]) -> Result<(), String> {
-    let invalid = || "업데이트 파일이 올바른 Windows x64 실행 파일이 아닙니다.".to_string();
+    let invalid = || {
+        "업데이트 파일이 올바른 Windows x64 실행 파일이 아닙니다.".to_string()
+    };
     if bytes.get(..2) != Some(b"MZ") {
         return Err(invalid());
     }
@@ -85,8 +129,10 @@ fn validate_pe(bytes: &[u8]) -> Result<(), String> {
         .filter(|_| offset >= 0x40)
         .and_then(|tail| tail.get(..24))
         .ok_or_else(invalid)?;
-    let optional_size = u16::from_le_bytes(header[20..22].try_into().unwrap()) as usize;
-    let characteristics = u16::from_le_bytes(header[22..24].try_into().unwrap());
+    let optional_size =
+        u16::from_le_bytes(header[20..22].try_into().unwrap()) as usize;
+    let characteristics =
+        u16::from_le_bytes(header[22..24].try_into().unwrap());
     let optional = bytes
         .get(offset + 24..)
         .and_then(|tail| tail.get(..optional_size))
@@ -117,20 +163,34 @@ fn wide_path(path: &Path) -> Vec<u16> {
 
 fn file_version(path: &Path) -> Result<[u16; 4], String> {
     let path = wide_path(path);
-    let invalid = || "실행 파일의 Picagil 버전 정보를 확인하지 못했습니다.".to_string();
+    let invalid =
+        || "실행 파일의 Picagil 버전 정보를 확인하지 못했습니다.".to_string();
     let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None) };
     if size == 0 {
         return Err(invalid());
     }
     let mut data = vec![0u8; size as usize];
     unsafe {
-        GetFileVersionInfoW(PCWSTR(path.as_ptr()), None, size, data.as_mut_ptr().cast())
-            .map_err(|error| format!("실행 파일 버전 정보를 읽지 못했습니다: {error}"))?;
+        GetFileVersionInfoW(
+            PCWSTR(path.as_ptr()),
+            None,
+            size,
+            data.as_mut_ptr().cast(),
+        )
+        .map_err(|error| {
+            format!("실행 파일 버전 정보를 읽지 못했습니다: {error}")
+        })?;
     }
     let mut pointer: *mut c_void = std::ptr::null_mut();
     let mut length = 0u32;
-    let found =
-        unsafe { VerQueryValueW(data.as_ptr().cast(), w!("\\"), &mut pointer, &mut length) };
+    let found = unsafe {
+        VerQueryValueW(
+            data.as_ptr().cast(),
+            w!("\\"),
+            &mut pointer,
+            &mut length,
+        )
+    };
     if !found.as_bool()
         || (length as usize) < size_of::<VS_FIXEDFILEINFO>()
         || !in_buffer(&data, pointer, size_of::<VS_FIXEDFILEINFO>())
@@ -160,7 +220,9 @@ fn file_version(path: &Path) -> Result<[u16; 4], String> {
         return Err(invalid());
     }
     for (index, expected) in name.iter().enumerate() {
-        if unsafe { pointer.cast::<u16>().add(index).read_unaligned() } != *expected {
+        if unsafe { pointer.cast::<u16>().add(index).read_unaligned() }
+            != *expected
+        {
             return Err(invalid());
         }
     }
@@ -218,9 +280,13 @@ impl StagedFile {
                         owned: true,
                     });
                 }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    continue;
+                }
                 Err(error) => {
-                    return Err(format!("업데이트 임시 파일을 만들지 못했습니다: {error}"));
+                    return Err(format!(
+                        "업데이트 임시 파일을 만들지 못했습니다: {error}"
+                    ));
                 }
             }
         }
@@ -232,7 +298,9 @@ impl StagedFile {
         writer
             .write_all(bytes)
             .and_then(|()| writer.sync_all())
-            .map_err(|error| format!("업데이트 임시 파일을 저장하지 못했습니다: {error}"))?;
+            .map_err(|error| {
+                format!("업데이트 임시 파일을 저장하지 못했습니다: {error}")
+            })?;
         self.writer.take();
         Ok(())
     }
@@ -263,9 +331,13 @@ fn replace_with_backup(
         let backup = unique_sibling(current, "bak");
         match move_file(current, &backup) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                continue;
+            }
             Err(error) => {
-                return Err(format!("기존 실행 파일을 백업하지 못했습니다: {error}"));
+                return Err(format!(
+                    "기존 실행 파일을 백업하지 못했습니다: {error}"
+                ));
             }
         }
         if let Err(error) = move_file(staged, current) {
@@ -292,7 +364,10 @@ mod tests {
 
     impl TestDir {
         fn new() -> Self {
-            let path = unique_sibling(&std::env::temp_dir().join("picagil-update-test"), "dir");
+            let path = unique_sibling(
+                &std::env::temp_dir().join("picagil-update-test"),
+                "dir",
+            );
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -307,7 +382,8 @@ mod tests {
     #[test]
     fn embedded_version_matches_package() {
         let path = std::env::current_exe().unwrap();
-        let numbers = crate::update::version(env!("CARGO_PKG_VERSION")).unwrap();
+        let numbers =
+            crate::update::version(env!("CARGO_PKG_VERSION")).unwrap();
         assert_eq!(
             file_version(&path).unwrap(),
             [numbers[0], numbers[1], numbers[2], 0]
@@ -338,6 +414,24 @@ mod tests {
     }
 
     #[test]
+    fn restart_rejects_file_changed_after_installation() {
+        let directory = TestDir::new();
+        let path = directory.0.join("Picagil.exe");
+        let expected = b"new";
+        fs::write(&path, b"old").unwrap();
+        let installed = InstalledUpdate {
+            path,
+            digest: format!("{:x}", Sha256::digest(expected)),
+            size: expected.len(),
+        };
+
+        assert_eq!(
+            installed.restart().unwrap_err(),
+            "교체된 실행 파일이 변경되었습니다."
+        );
+    }
+
+    #[test]
     fn replacement_preserves_backup_and_older_backups() {
         let directory = TestDir::new();
         let current = directory.0.join("Picagil.exe");
@@ -346,7 +440,8 @@ mod tests {
         fs::write(&current, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
         fs::write(&previous, b"previous").unwrap();
-        let backup = replace_with_backup(&current, &staged, move_no_replace).unwrap();
+        let backup =
+            replace_with_backup(&current, &staged, move_no_replace).unwrap();
         assert_eq!(fs::read(&current).unwrap(), b"new");
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         assert_eq!(fs::read(&previous).unwrap(), b"previous");
@@ -359,7 +454,9 @@ mod tests {
         let current = directory.0.join("Picagil.exe");
         let staged = directory.0.join("missing.tmp");
         fs::write(&current, b"old").unwrap();
-        assert!(replace_with_backup(&current, &staged, move_no_replace).is_err());
+        assert!(
+            replace_with_backup(&current, &staged, move_no_replace).is_err()
+        );
         assert_eq!(fs::read(&current).unwrap(), b"old");
         assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
     }
@@ -372,14 +469,15 @@ mod tests {
         fs::write(&current, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
         let mut collision = None;
-        let backup = replace_with_backup(&current, &staged, |source, destination| {
-            if collision.is_none() {
-                fs::write(destination, b"previous").unwrap();
-                collision = Some(destination.to_path_buf());
-            }
-            move_no_replace(source, destination)
-        })
-        .unwrap();
+        let backup =
+            replace_with_backup(&current, &staged, |source, destination| {
+                if collision.is_none() {
+                    fs::write(destination, b"previous").unwrap();
+                    collision = Some(destination.to_path_buf());
+                }
+                move_no_replace(source, destination)
+            })
+            .unwrap();
         assert_eq!(fs::read(collision.unwrap()).unwrap(), b"previous");
         assert_eq!(fs::read(backup).unwrap(), b"old");
         assert_eq!(fs::read(current).unwrap(), b"new");
@@ -393,15 +491,16 @@ mod tests {
         fs::write(&current, b"old").unwrap();
         fs::write(&staged, b"new").unwrap();
         let mut backup = None;
-        let error = replace_with_backup(&current, &staged, |source, destination| {
-            if source == current {
-                backup = Some(destination.to_path_buf());
-            } else if source == staged {
-                fs::write(destination, b"conflict").unwrap();
-            }
-            move_no_replace(source, destination)
-        })
-        .unwrap_err();
+        let error =
+            replace_with_backup(&current, &staged, |source, destination| {
+                if source == current {
+                    backup = Some(destination.to_path_buf());
+                } else if source == staged {
+                    fs::write(destination, b"conflict").unwrap();
+                }
+                move_no_replace(source, destination)
+            })
+            .unwrap_err();
         assert!(error.contains("복원 실패"));
         assert_eq!(fs::read(backup.unwrap()).unwrap(), b"old");
         assert_eq!(fs::read(current).unwrap(), b"conflict");

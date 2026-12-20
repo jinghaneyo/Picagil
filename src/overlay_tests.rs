@@ -15,7 +15,10 @@ use windows::{
 // 비활성 데스크톱도 실제 사용자의 클립보드를 공유하므로 기록 호출만 대체한다.
 static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
 
-fn busy_then_success(_: &mut PreparedDib, owner: HWND) -> Result<(), CopyError> {
+fn busy_then_success(
+    _: &mut PreparedDib,
+    owner: HWND,
+) -> Result<(), CopyError> {
     assert!(unsafe { IsWindow(Some(owner)).as_bool() });
     if ATTEMPTS.fetch_add(1, Ordering::Relaxed) < 7 {
         return Err(CopyError::Busy);
@@ -50,7 +53,9 @@ fn button(hwnd: HWND, wanted: Action) -> (i32, i32) {
             .bounds;
         for y in (bounds.top..bounds.bottom).step_by(4) {
             for x in (bounds.left..bounds.right).rev().step_by(4) {
-                if app.toolbar.hit(Point::new(x as f64, y as f64)) == Some(wanted) {
+                if app.toolbar.hit(Point::new(x as f64, y as f64))
+                    == Some(wanted)
+                {
                     return (x - bounds.left, y - bounds.top);
                 }
             }
@@ -80,10 +85,11 @@ fn scenario(test: impl FnOnce(HWND, HWND)) {
             let _ = UpdateWindow(hwnd);
         }
     }
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        inspect(|app| assert!(!app.closing, "{:?}", app.fatal));
-        test(main, other);
-    }));
+    let outcome =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            inspect(|app| assert!(!app.closing, "{:?}", app.fatal));
+            test(main, other);
+        }));
     let session = SESSION.with(|s| s.take()).unwrap();
     // 실패 시에도 스레드 로컬 소멸 전에 창을 정리해야 종료 콜백이 세션에 접근할 수 있다.
     if let Err(error) = outcome {
@@ -101,15 +107,20 @@ fn scenario(test: impl FnOnce(HWND, HWND)) {
             assert!(!IsWindow(Some(hwnd)).as_bool());
         }
         let mut message = MSG::default();
-        assert!(PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
-        UnregisterClassW(CLASS, Some(GetModuleHandleW(None).unwrap().into())).unwrap();
+        assert!(
+            PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE)
+                .as_bool()
+        );
+        UnregisterClassW(CLASS, Some(GetModuleHandleW(None).unwrap().into()))
+            .unwrap();
     }
 }
 
 fn on_inactive_desktop(run: fn()) {
     use std::os::windows::process::CommandExt;
     const PREFIX: &str = "PicagilTest-";
-    let access = DESKTOP_CREATEWINDOW.0 | DESKTOP_WRITEOBJECTS.0 | DESKTOP_READOBJECTS.0;
+    let access =
+        DESKTOP_CREATEWINDOW.0 | DESKTOP_WRITEOBJECTS.0 | DESKTOP_READOBJECTS.0;
     // 입력기 보조 스레드가 참조를 유지할 수 있으므로 시험 프로세스가 끝난 후 부모가 닫는다.
     if let Some(name) = std::env::args().find(|a| a.starts_with(PREFIX)) {
         let mut active = 1i32;
@@ -172,19 +183,33 @@ fn on_inactive_desktop(run: fn()) {
 fn native_window_input_and_shutdown_on_an_inactive_desktop() {
     on_inactive_desktop(|| {
         scenario(|main, other| {
-            inspect(|app| assert!(matches!(app.splash, Splash::Visible { .. })));
+            inspect(|app| {
+                assert!(matches!(app.splash, Splash::Visible { .. }))
+            });
             send(other, WM_TIMER, SPLASH_TIMER, 0, 0);
             send(main, WM_MOUSEMOVE, 0, 640, 400);
-            inspect(|app| assert!(matches!(app.splash, Splash::Visible { .. })));
+            inspect(|app| {
+                assert!(matches!(app.splash, Splash::Visible { .. }))
+            });
             let start = std::time::Instant::now();
-            while SESSION.with(|s| s.borrow().as_ref().unwrap().splash != Splash::Hidden) {
+            while SESSION
+                .with(|s| s.borrow().as_ref().unwrap().splash != Splash::Hidden)
+            {
                 assert!(
                     start.elapsed().as_secs() < 4,
                     "시작 안내 타이머가 도착하지 않았습니다."
                 );
                 let mut timer = MSG::default();
-                if unsafe { PeekMessageW(&mut timer, Some(main), WM_TIMER, WM_TIMER, PM_REMOVE) }
-                    .as_bool()
+                if unsafe {
+                    PeekMessageW(
+                        &mut timer,
+                        Some(main),
+                        WM_TIMER,
+                        WM_TIMER,
+                        PM_REMOVE,
+                    )
+                }
+                .as_bool()
                 {
                     assert_eq!(timer.wParam.0, SPLASH_TIMER);
                     dispatch_input(&mut timer);
@@ -195,7 +220,9 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             }
-            inspect(|app| assert!(app.splash == Splash::Hidden && !app.closing));
+            inspect(|app| {
+                assert!(app.splash == Splash::Hidden && !app.closing)
+            });
             send(main, WM_CLOSE, 0, 0, 0);
         });
         scenario(|main, _| {
@@ -215,7 +242,10 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             drag(main, (640, 400), (770, 510));
             inspect(|app| {
                 assert!(app.splash == Splash::Hidden);
-                assert_eq!(app.editor.copy_rect(), Some(Rect::new(640, 400, 771, 511)));
+                assert_eq!(
+                    app.editor.copy_rect(),
+                    Some(Rect::new(640, 400, 771, 511))
+                );
             });
             send(main, WM_CLOSE, 0, 0, 0);
         });
@@ -230,7 +260,12 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             });
             send(main, WM_KEYDOWN, VK_S.0 as usize, 0, 0);
             drag(main, (700, 412), (100, 60));
-            inspect(|app| assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 60, 401, 237))));
+            inspect(|app| {
+                assert_eq!(
+                    app.editor.copy_rect(),
+                    Some(Rect::new(100, 60, 401, 237))
+                )
+            });
             let close = button(main, Action::Close);
             drag(main, close, (200, 300));
             inspect(|app| assert!(!app.closing));
@@ -250,7 +285,9 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             inspect(|app| assert!(!app.closing && app.editor.marks.len() == 1));
             send(main, WM_KEYDOWN, VK_TAB.0 as usize, 0, 0);
             drag(main, close, (210, 4));
-            inspect(|app| assert!(!app.toolbar.visible && app.editor.marks.len() == 2));
+            inspect(|app| {
+                assert!(!app.toolbar.visible && app.editor.marks.len() == 2)
+            });
             send(main, WM_KEYDOWN, VK_TAB.0 as usize, 0, 0);
             drag(main, close, close);
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
@@ -259,7 +296,10 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             drag(main, (100, 60), (400, 236));
             inspect(|app| {
                 assert_eq!(app.editor.tool, Tool::Select);
-                assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 60, 401, 237)));
+                assert_eq!(
+                    app.editor.copy_rect(),
+                    Some(Rect::new(100, 60, 401, 237))
+                );
                 assert!(app.editor.marks.is_empty());
             });
             unsafe {
@@ -277,9 +317,24 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             drag(main, select, select);
             drag(main, (50, 50), (350, 226));
             send(main, WM_KEYDOWN, VK_ESCAPE.0 as usize, 0, 0);
-            inspect(|app| assert!(!app.closing && app.editor.copy_rect().is_none()));
+            inspect(|app| {
+                assert!(!app.closing && app.editor.copy_rect().is_none());
+                assert_eq!(app.editor.tool, Tool::Select);
+            });
             send(main, WM_KEYDOWN, VK_ESCAPE.0 as usize, 0, 0);
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+        });
+        scenario(|main, _| {
+            click_tool(main, Action::Tool(Tool::Arrow));
+            send(main, WM_KEYDOWN, VK_S.0 as usize, 0, 0);
+            click_tool(main, Action::Tool(Tool::Select));
+            drag(main, (50, 50), (350, 226));
+            send(main, WM_KEYDOWN, VK_ESCAPE.0 as usize, 0, 0);
+            inspect(|app| {
+                assert!(!app.closing && app.editor.copy_rect().is_none());
+                assert_eq!(app.editor.tool, Tool::Arrow);
+            });
+            send(main, WM_KEYDOWN, VK_ESCAPE.0 as usize, 0, 0);
         });
         scenario(|main, _| {
             click_tool(main, Action::Tool(Tool::Rectangle));
@@ -293,8 +348,15 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
                 send(main, WM_TIMER, RETRY_TIMER, 0, 0);
             }
             inspect(|app| {
-                assert!(app.notice.is_some() && !app.closing && app.pending.is_none());
-                assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 60, 401, 237)));
+                assert!(
+                    app.notice.is_some()
+                        && !app.closing
+                        && app.pending.is_none()
+                );
+                assert_eq!(
+                    app.editor.copy_rect(),
+                    Some(Rect::new(100, 60, 401, 237))
+                );
                 assert_eq!(app.editor.marks.len(), 1);
             });
             let copy = button(main, Action::Copy);
@@ -333,21 +395,26 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
                 assert!(app.selection_buttons().is_none());
             });
             drag(main, (100, 100), (499, 299));
-            let [(exit, left), (stay, right)] =
-                SESSION.with(|s| s.borrow().as_ref().unwrap().selection_buttons().unwrap().1);
+            let [(exit, left), (stay, right)] = SESSION.with(|s| {
+                s.borrow().as_ref().unwrap().selection_buttons().unwrap().1
+            });
             assert_eq!(
                 (exit, stay),
                 (Action::SelectionCopyAndExit, Action::CopyOnly)
             );
             assert_eq!(right.right, 500);
-            let center = |r: Rect| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            let center =
+                |r: Rect| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
             ATTEMPTS.store(6, Ordering::Relaxed);
             drag(main, center(right), center(right));
             inspect(|app| assert!(app.pending.is_some()));
             send(main, WM_TIMER, RETRY_TIMER, 0, 0);
             inspect(|app| {
                 assert!(!app.closing && app.pending.is_none());
-                assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 100, 500, 300)));
+                assert_eq!(
+                    app.editor.copy_rect(),
+                    Some(Rect::new(100, 100, 500, 300))
+                );
             });
             drag(main, center(left), center(left));
             assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 9);
@@ -365,7 +432,9 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             SESSION.with(|s| {
                 let mut session = s.borrow_mut();
                 let app = session.as_mut().unwrap();
-                app.shortcuts = Shortcuts([0x0247, 0, 0, 0, VK_F2.0, 0x0444, 0x0243, VK_F5.0]);
+                app.shortcuts = Shortcuts([
+                    0x0247, 0, 0, 0, VK_F2.0, 0x0444, 0x0243, VK_F5.0,
+                ]);
                 app.shortcuts.validate().unwrap();
             });
             key(main, VK_F2, false);
@@ -386,7 +455,8 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
             key(main, VK_T, false);
             drag(main, (100, 120), (490, 265));
             type_text("입력");
-            let bold = SESSION.with(|s| s.borrow().as_ref().unwrap().font_style().bold);
+            let bold = SESSION
+                .with(|s| s.borrow().as_ref().unwrap().font_style().bold);
             chord(text_hwnd(), VK_B, true, false, true);
             inspect(|app| assert_eq!(app.font_style().bold, bold));
             key(text_hwnd(), VK_G, true);
@@ -432,7 +502,11 @@ fn text_hwnd() -> HWND {
 
 fn pump_text() {
     let mut msg = MSG::default();
-    while unsafe { PeekMessageW(&mut msg, None, EDIT_EVENT, EDIT_EVENT, PM_REMOVE) }.as_bool() {
+    while unsafe {
+        PeekMessageW(&mut msg, None, EDIT_EVENT, EDIT_EVENT, PM_REMOVE)
+    }
+    .as_bool()
+    {
         // WM_QUIT는 메시지 범위와 무관하게 반환된다. 세션 종료 확인까지 남겨 둔다.
         if msg.message == WM_QUIT {
             unsafe {
@@ -518,7 +592,8 @@ fn compose_syllable(ch: char) {
                     0,
                 )
                 .as_bool()
-                    && ImmGetCompositionStringW(context, GCS_COMPSTR, None, 0) > 0;
+                    && ImmGetCompositionStringW(context, GCS_COMPSTR, None, 0)
+                        > 0;
                 let _ = ImmReleaseContext(edit, context);
             }
         }
@@ -535,9 +610,16 @@ fn ime_completion_precedes_line_break_commit_and_tool_change() {
         type_text("한");
         compose_syllable('글');
         pump_text();
-        inspect(|app| assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글"));
+        inspect(|app| {
+            assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글")
+        });
         key(text_hwnd(), VK_RETURN, true);
-        inspect(|app| assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글\r\n"));
+        inspect(|app| {
+            assert_eq!(
+                app.active.as_ref().unwrap().draft.value.text,
+                "한글\r\n"
+            )
+        });
         type_text("테스");
         compose_syllable('트');
         pump_text();
@@ -610,7 +692,14 @@ fn close_during_text_input_skips_copy() {
             );
             let mut message = MSG::default();
             assert!(
-                PeekMessageW(&mut message, Some(main), WM_CLOSE, WM_CLOSE, PM_REMOVE).as_bool()
+                PeekMessageW(
+                    &mut message,
+                    Some(main),
+                    WM_CLOSE,
+                    WM_CLOSE,
+                    PM_REMOVE
+                )
+                .as_bool()
             );
             dispatch_input(&mut message);
         }
@@ -626,13 +715,17 @@ fn text_input_survives_overlay_focus_changes() {
         let input = text_hwnd();
         send(input, WM_IME_CHAR, '한' as usize, 1, 0);
         let mut queued = MSG::default();
-        while unsafe { PeekMessageW(&mut queued, Some(input), WM_CHAR, WM_CHAR, PM_REMOVE) }
-            .as_bool()
+        while unsafe {
+            PeekMessageW(&mut queued, Some(input), WM_CHAR, WM_CHAR, PM_REMOVE)
+        }
+        .as_bool()
         {
             dispatch_input(&mut queued);
         }
         pump_text();
-        inspect(|app| assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한"));
+        inspect(|app| {
+            assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한")
+        });
         unsafe {
             let _ = SetFocus(Some(main));
         }
@@ -644,7 +737,9 @@ fn text_input_survives_overlay_focus_changes() {
         };
         dispatch_input(&mut message);
         pump_text();
-        inspect(|app| assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글"));
+        inspect(|app| {
+            assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글")
+        });
         assert_eq!(unsafe { GetFocus() }, input);
         key(input, VK_RETURN, false);
         inspect(|app| {
@@ -714,14 +809,30 @@ fn recording_area_returns_to_settings() {
         inspect(|app| {
             assert_eq!(app.record_checks, Some([false, false, true, false]));
             assert_eq!(app.dialog, Some(Action::Record));
-            assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 100, 301, 205)));
+            assert_eq!(
+                app.editor.copy_rect(),
+                Some(Rect::new(100, 100, 301, 205))
+            );
         });
         let mut message = MSG::default();
         assert!(
-            unsafe { PeekMessageW(&mut message, None, SHOW_SETTINGS, SHOW_SETTINGS, PM_REMOVE) }
-                .as_bool()
+            unsafe {
+                PeekMessageW(
+                    &mut message,
+                    None,
+                    SHOW_SETTINGS,
+                    SHOW_SETTINGS,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool()
         );
-        crate::record_dialog::probe(main, host, Some(Rect::new(100, 100, 301, 205))).unwrap();
+        crate::record_dialog::probe(
+            main,
+            host,
+            Some(Rect::new(100, 100, 301, 205)),
+        )
+        .unwrap();
         send(main, WM_CLOSE, 0, 0, 0);
     });
 }
@@ -734,7 +845,10 @@ fn live_capture_and_return() {
         live_panel_button(main, IDCANCEL.0);
         inspect(|app| {
             assert!(app.notice.is_none());
-            assert_eq!(app.active.as_ref().unwrap().draft.value.text, "보존할 글자");
+            assert_eq!(
+                app.active.as_ref().unwrap().draft.value.text,
+                "보존할 글자"
+            );
         });
         key(text_hwnd(), VK_RETURN, false);
         key(main, VK_S, false);
@@ -744,7 +858,10 @@ fn live_capture_and_return() {
         inspect(|app| {
             assert_eq!(app.notice.as_deref(), Some("시험용 캡처 실패"));
             assert_eq!(text_at(app, 0).text, "보존할 글자");
-            assert_eq!(app.editor.copy_rect(), Some(Rect::new(50, 60, 461, 251)));
+            assert_eq!(
+                app.editor.copy_rect(),
+                Some(Rect::new(50, 60, 461, 251))
+            );
             assert_eq!(app.editor.view.zoom(), 2.0);
             assert_eq!(app.tiles[0].pixels[0], 230);
         });
@@ -754,7 +871,11 @@ fn live_capture_and_return() {
                     .into_iter()
                     .map(|bounds| Tile {
                         bounds,
-                        pixels: vec![75; (bounds.width() * bounds.height() * 4) as usize],
+                        pixels: vec![
+                            75;
+                            (bounds.width() * bounds.height() * 4)
+                                as usize
+                        ],
                     })
                     .collect())
             };
@@ -764,12 +885,24 @@ fn live_capture_and_return() {
             assert!(app.notice.is_none() && app.splash == Splash::Hidden);
             assert_eq!(app.editor.view.zoom(), 1.0);
             assert_eq!(app.editor.tool, Tool::Select);
-            assert!(app.editor.marks.is_empty() && app.editor.copy_rect().is_none());
+            assert!(
+                app.editor.marks.is_empty() && app.editor.copy_rect().is_none()
+            );
             assert!(!app.editor.can_undo() && !app.editor.can_redo());
             assert_eq!(app.tiles[0].pixels[0], 75);
         });
         drag(main, (100, 60), (400, 236));
-        inspect(|app| assert_eq!(app.editor.copy_rect(), Some(Rect::new(100, 60, 401, 237))));
+        inspect(|app| {
+            assert_eq!(
+                app.editor.copy_rect(),
+                Some(Rect::new(100, 60, 401, 237))
+            )
+        });
+        key(main, VK_ESCAPE, false);
+        inspect(|app| {
+            assert_eq!(app.editor.tool, Tool::Text);
+            assert!(app.active.is_none() && app.editor.copy_rect().is_none());
+        });
         assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
         click_tool(main, Action::Close);
     });
@@ -791,7 +924,9 @@ fn move_toolbar_and_draw_on_the_uncovered_image() {
         });
         drag(main, old, (old.0 - 80, old.1 + 60));
         click_tool(main, Action::Undo);
-        inspect(|app| assert!(app.editor.marks.is_empty() && app.editor.can_redo()));
+        inspect(|app| {
+            assert!(app.editor.marks.is_empty() && app.editor.can_redo())
+        });
         let moved = button(main, Action::MoveToolbar);
         send(main, WM_LBUTTONDOWN, 1, moved.0, moved.1);
         send(main, WM_MOUSEMOVE, 1, -220, 100);
@@ -839,7 +974,12 @@ fn draft_and_finished_history_are_independent() {
         key(edit, VK_RETURN, true);
         type_text("두 번째");
         key(edit, VK_Z, true);
-        inspect(|app| assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한글\r\n"));
+        inspect(|app| {
+            assert_eq!(
+                app.active.as_ref().unwrap().draft.value.text,
+                "한글\r\n"
+            )
+        });
         key(edit, VK_Y, true);
         key(edit, VK_RETURN, false);
         key(main, VK_Z, true);
@@ -872,7 +1012,10 @@ fn native_multiline_text_reedit_resize_and_copy_are_separate() {
         inspect(|app| {
             let d = &app.active.as_ref().unwrap().draft;
             assert_eq!(d.value.text, "한글 St\r\n두 번째 줄");
-            assert_eq!(d.selection.1 as usize, d.value.text.encode_utf16().count());
+            assert_eq!(
+                d.selection.1 as usize,
+                d.value.text.encode_utf16().count()
+            );
             assert!(!app.closing && app.editor.marks.is_empty());
         });
         click_tool(main, Action::Color(0x3986ff));
@@ -886,7 +1029,9 @@ fn native_multiline_text_reedit_resize_and_copy_are_separate() {
             let block = &app.active.as_ref().unwrap().draft.value;
             assert_eq!(block.bounds, Rect::new(100, 100, 455, 245));
             assert_eq!(block.style.size, 25);
-            assert!(block.style.bold && block.style.italic && block.style.underline);
+            assert!(
+                block.style.bold && block.style.italic && block.style.underline
+            );
             assert_eq!(block.style.align, TextAlign::Center);
             assert_eq!(block.style.color, 0x3986ff);
         });
@@ -949,7 +1094,9 @@ fn right_drag_is_zoom_only_and_text_cancellation_keeps_the_original() {
         });
         drag(main, (600, 250), (660, 290));
         key(text_hwnd(), VK_RETURN, false);
-        inspect(|app| assert_eq!(text_at(app, 0).bounds, Rect::new(200, 160, 470, 255)));
+        inspect(|app| {
+            assert_eq!(text_at(app, 0).bounds, Rect::new(200, 160, 470, 255))
+        });
         drag(main, (230, 160), (230, 160));
         key(text_hwnd(), VK_A, true);
         type_text("취소");

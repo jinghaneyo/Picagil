@@ -119,8 +119,10 @@ fn scenario(test: impl FnOnce(HWND, HWND)) {
 fn on_inactive_desktop(run: fn()) {
     use std::os::windows::process::CommandExt;
     const PREFIX: &str = "PicagilTest-";
-    let access =
-        DESKTOP_CREATEWINDOW.0 | DESKTOP_WRITEOBJECTS.0 | DESKTOP_READOBJECTS.0;
+    let access = DESKTOP_CREATEWINDOW.0
+        | DESKTOP_CREATEMENU.0
+        | DESKTOP_WRITEOBJECTS.0
+        | DESKTOP_READOBJECTS.0;
     // 입력기 보조 스레드가 참조를 유지할 수 있으므로 시험 프로세스가 끝난 후 부모가 닫는다.
     if let Some(name) = std::env::args().find(|a| a.starts_with(PREFIX)) {
         let mut active = 1i32;
@@ -484,6 +486,7 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
         move_toolbar_and_draw_on_the_uncovered_image();
         draft_and_finished_history_are_independent();
         close_during_text_input_skips_copy();
+        clicking_outside_the_language_menu_keeps_the_selection();
     });
 }
 
@@ -833,6 +836,41 @@ fn recording_area_returns_to_settings() {
             Some(Rect::new(100, 100, 301, 205)),
         )
         .unwrap();
+        send(main, WM_CLOSE, 0, 0, 0);
+    });
+}
+
+fn clicking_outside_the_language_menu_keeps_the_selection() {
+    scenario(|main, _| {
+        drag(main, (100, 60), (400, 236));
+        let language = button(main, Action::Language);
+        drag(main, language, language);
+        // 메뉴는 열린 동안 이 스레드의 메시지를 직접 꺼내므로 클릭을 먼저 넣는다.
+        // 비활성 데스크톱에서는 메뉴가 화면 왼쪽 위에 열린다.
+        for message in [WM_LBUTTONDOWN, WM_LBUTTONUP] {
+            unsafe {
+                PostMessageW(
+                    Some(main),
+                    message,
+                    WPARAM(0),
+                    LPARAM(500 << 16 | 700),
+                )
+            }
+            .unwrap();
+        }
+        let mut message = MSG::default();
+        while unsafe { PeekMessageW(&mut message, Some(main), 0, 0, PM_REMOVE) }
+            .as_bool()
+        {
+            dispatch_input(&mut message);
+        }
+        inspect(|app| {
+            assert!(app.dialog.is_none() && !app.closing);
+            assert_eq!(
+                app.editor.copy_rect(),
+                Some(Rect::new(100, 60, 401, 237))
+            );
+        });
         send(main, WM_CLOSE, 0, 0, 0);
     });
 }

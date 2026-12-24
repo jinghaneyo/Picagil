@@ -90,6 +90,15 @@ pub fn language(owner: HWND) -> Result<Option<Lang>, String> {
                 owner,
                 None,
             );
+            // 바깥을 눌러 메뉴를 닫은 클릭은 큐에 남는다. 편집 화면이 받으면
+            // 선택 영역이 지워지거나 다른 버튼이 눌리므로 버린다.
+            let _ = PeekMessageW(
+                &mut MSG::default(),
+                None,
+                WM_LBUTTONDOWN,
+                WM_LBUTTONDOWN,
+                PM_REMOVE,
+            );
             // 취소하면 0이므로 1부터 시작하는 항목 번호와 구분된다.
             Ok::<_, windows::core::Error>(
                 (command.0 as usize)

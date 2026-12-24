@@ -1,15 +1,19 @@
 """합성 화면 고정 및 격리된 실행 폴더 쓰기 제한 시험."""
 
+import os
 import shutil
 import time
+from pathlib import Path
 
 import win32con as wc
+import win32process as wp
 import win32security as security
 import ntsecuritycon as nt
 import win32api
 
+import extra_media
 from scenarios import box, button, changed
-from windows_ui import wait, require
+from windows_ui import children, wait, require
 import win32gui as gui
 
 
@@ -93,4 +97,37 @@ def start(desktop, exe, key, folder):
     return '한글·공백 경로의 파일 추가 거부 확인, DIB 마킹 복사 후 실행 폴더에는 exe만 유지'
 
 
-CASES = {'BOOT-01': start, 'BOOT-09': start}
+def planted(desktop, exe, key, folder):
+    binary = folder / 'Picagil.exe'
+    shutil.copyfile(exe, binary)
+    system = Path(os.environ['SystemRoot'], 'System32')
+
+    def loaded():
+        with desktop.launch(binary, folder) as a:
+            a.overlay()
+            a.drag(100, 60, 419, 239)
+            panel = extra_media.start(a)
+            wait(
+                lambda: (
+                    '00:00:01' in gui.GetWindowText(children(panel)[1310])
+                ),
+                '녹화 진행 시간 갱신 없음',
+                15,
+            )
+            paths = [
+                Path(wp.GetModuleFileNameEx(a.proc, module))
+                for module in wp.EnumProcessModules(a.proc)
+            ]
+            extra_media.stop(a, panel)
+        extra_media.output(folder).unlink()
+        return paths
+
+    names = [p.name for p in loaded() if p.parent == system]
+    for name in names:
+        shutil.copyfile(system / name, folder / name)
+    local = [p.name for p in loaded() if p.parent == folder and p != binary]
+    require(not local, f'실행 폴더의 DLL {len(local)}개 로드: {local}')
+    return f'System32 DLL 사본 {len(names)}개를 옆에 두고 실행·녹화, 실행 폴더에서 로드한 DLL 없음'
+
+
+CASES = {'BOOT-01': start, 'BOOT-09': start, 'BOOT-12': planted}

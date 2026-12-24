@@ -36,7 +36,9 @@ Windows x64용 화면 캡처·마킹 도구다. 실행한 순간의 화면에서
 
 녹화 설정과 녹화 중 조작 창은 메뉴와 같은 다크 테마를 사용한다. Windows Media Foundation의 H.264와 선택적 AAC를 사용한다. 목표는 초당 30프레임이며 실제로 담기는 프레임은 해상도와 PC 성능에 따라 달라진다. 영역은 각 변 33픽셀 이상이어야 한다. 홀수 크기는 오른쪽이나 아래에 검은색 1픽셀을 더한다. 확대 중에도 실제 화면 좌표를 사용한다. 편집용 마킹은 영상에 들어가지 않는다.
 
-녹화 창 제외는 Windows 10 버전 2004 이상에서 지원한다. 보호된 콘텐츠는 검게 보일 수 있다. 녹화 중에는 모니터 구성과 기본 소리 장치를 유지한다. 저장 폴더의 여유 공간과 마이크 접근 권한을 확인한다.
+녹화 창 제외는 Windows 10 버전 2004 이상에서 지원한다. 보호된 콘텐츠는 검게 보일 수 있다. 녹화 중에는 모니터 구성과 기본 소리 장치를 유지한다. 저장 폴더의 여유 공간과 마이크 접근 권한을 확인한다. FAT32로 포맷한 USB 메모리에는 4GB가 넘는 파일을 저장할 수 없으므로 긴 녹화는 다른 드라이브에 저장한다.
+
+녹화하는 동안에는 조작이 없어도 화면이 꺼지거나 절전으로 넘어가지 않는다. 화면 보호기는 막지 못하므로 사용 중이면 녹화 전에 끈다. 소리 장치 분리 같은 오류로 녹화가 멈추면 그때까지의 영상을 지정한 위치에 저장하고 원인을 알린다. 저장할 드라이브의 남은 공간이 100MB보다 적어져도 같은 방법으로 멈춘다. 녹화 중에 Windows를 로그오프하거나 종료하면 영상을 저장한 뒤 닫힌다.
 
 ## 글상자 쓰기
 
@@ -116,14 +118,14 @@ cargo build --release --locked
 .\target\x86_64-pc-windows-msvc\release\picagil.exe
 ```
 
-`.cargo/config.toml`은 Windows x64 MSVC와 정적 C 런타임 연결을 지정한다. 의존성 버전은 `Cargo.lock`에 고정한다. `build.rs`가 `resources/`의 DPI 매니페스트, 아이콘과 Windows 파일 속성의 버전 정보를 실행 파일에 넣는다. 버전은 Cargo 설정, 매니페스트와 `resources/version.rc`에서 함께 관리한다. 루트의 `Picagil.exe`는 로컬 사용을 위한 릴리스 복사본으로, 소스 관리 대상에서 제외한다. 다시 빌드하면 `target` 아래 파일이 갱신된다. 처음 실행할 때 별도 설정 파일은 필요 없다. 새 `vX.Y.Z` 태그를 push하면 `.github/workflows/release.yml`이 Windows 실행 파일을 빌드해 GitHub Releases에 게시하도록 구성한다.
+`.cargo/config.toml`은 Windows x64 MSVC와 정적 C 런타임 연결을 지정한다. 의존성 버전은 `Cargo.lock`에 고정한다. `build.rs`가 `resources/`의 DPI 매니페스트, 아이콘과 Windows 파일 속성의 버전 정보를 실행 파일에 넣고, 실행 파일과 같은 폴더에 있는 DLL을 불러오지 않도록 링크 옵션을 지정한다. 버전은 Cargo 설정, 매니페스트와 `resources/version.rc`에서 함께 관리한다. 루트의 `Picagil.exe`는 로컬 사용을 위한 릴리스 복사본으로, 소스 관리 대상에서 제외한다. 다시 빌드하면 `target` 아래 파일이 갱신된다. 처음 실행할 때 별도 설정 파일은 필요 없다. 새 `vX.Y.Z` 태그를 push하면 `.github/workflows/release.yml`이 Windows 실행 파일을 빌드해 GitHub Releases에 게시하도록 구성한다.
 
 ## 개발과 검증
 
 `src/`에서 `main.rs`와 `capture.rs`가 시작과 캡처를, `model.rs`와 `editor.rs`가 좌표와 편집 이력을 담당한다. `overlay.rs`와 `toolbar.rs`는 창과 입력을 처리하고 `live_panel.rs`가 실화면의 작은 창을 관리한다. `record_dialog.rs`는 녹화 설정과 제어 창, `recording.rs`는 녹화 세션, `audio_capture.rs`와 `video_writer.rs`는 소리 수집과 MP4 출력을 담당한다. `native_edit.rs`가 Windows 문자 입력을 받고 `text_session.rs`와 `text_box.rs`가 글상자를 관리한다. `dialogs.rs`는 글꼴·색상 선택 창을 연다. `shortcut_dialog.rs`와 `shortcuts.rs`는 단축키 입력과 저장을 담당한다. `render.rs`와 `text_layout.rs`가 화면과 출력 이미지를 만들고 `clipboard.rs`가 클립보드에 등록한다. `update.rs`는 릴리스 확인과 사용자 동의를, `update_http.rs`는 WinHTTP 조회와 다운로드를, `update_install.rs`는 검증과 실행 파일 교체를 담당한다.
 
 ```powershell
-cargo fmt --all -- --check
+cargo fmt --all -- --check --config max_width=80
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked --release --jobs 1

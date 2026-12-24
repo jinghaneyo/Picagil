@@ -106,7 +106,8 @@ def devices(work):
     replace(
         work,
         'overlay.rs',
-        'let dpi = unsafe { GetDpiForWindow(window.0) }.max(96) as f32 / 96.0;',
+        'let dpi =\n                '
+        'unsafe { GetDpiForWindow(window.0) }.max(96) as f32 / 96.0;',
         None,
         """let dpi = if bounds.left < 0 || bounds.top < 0 { 1.5 } else {
                 unsafe { GetDpiForWindow(window.0) }.max(96) as f32 / 96.0
@@ -201,6 +202,16 @@ def devices(work):
         """
     let filename = if std::path::Path::new("badext").exists() { "시험 녹화.txt" } else { "시험 녹화.MP4" };
     let path = std::env::current_dir().unwrap().join(filename);
+""",
+    )
+    replace(
+        work,
+        'recording.rs',
+        'fn low_space(path: &Path, reserve: u64) -> bool {',
+        None,
+        """
+fn low_space(path: &Path, reserve: u64) -> bool {
+    if Path::new("full").exists() { return true; }
 """,
     )
     replace(

@@ -22,8 +22,11 @@ use picagil::trf;
 use std::process::ExitCode;
 use windows::{
     Win32::{
-        System::Com::{
-            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            LibraryLoader::{
+                LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+            },
         },
         UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
     },
@@ -49,6 +52,8 @@ fn run() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // 실행 중 이름만으로 로드하는 DLL도 System32에서만 찾는다.
+    let _ = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     i18n::set(dialogs::load_language());
     match run() {
         Ok(()) => ExitCode::SUCCESS,

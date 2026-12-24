@@ -61,7 +61,7 @@ flowchart LR
 
 | 파일                                     | 책임                                                                           | 선택 근거                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/main.rs`                            | 캡처 순서, COM 초기화와 정리, 시작 오류 안내                                   | [Rust의 windows 크레이트](https://learn.microsoft.com/en-us/windows/dev-environment/rust/rust-for-windows)로 Win32와 COM API를 직접 호출할 수 있다.                                                                                                                                                                                  |
+| `src/main.rs`                            | DLL 검색 위치 제한, 캡처 순서, COM 초기화와 정리, 시작 오류 안내               | [Rust의 windows 크레이트](https://learn.microsoft.com/en-us/windows/dev-environment/rust/rust-for-windows)로 Win32와 COM API를 직접 호출할 수 있다.                                                                                                                                                                                  |
 | `src/model.rs`                           | 점과 사각형, 모니터별 원본 타일과 마킹 표현                                    | 편집과 합성에서 같은 좌표와 색상 형식을 쓴다.                                                                                                                                                                                                                                                                                        |
 | `src/capture.rs`                         | 실제 모니터의 위치와 픽셀을 읽어 원본을 반환                                   | 정지 화면 한 장이면 충분하므로 [GDI BitBlt](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)와 [CreateDIBSection](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createdibsection)을 쓴다.                                                                                         |
 | `src/editor.rs`                          | 도구, 마킹 목록, 드래그, 실행 취소, 보기 변환, 범위 계산과 상태 전이           | Windows 핸들과 화면 그리기 코드 없이 좌표와 입력 규칙을 시험할 수 있다.                                                                                                                                                                                                                                                              |
@@ -83,6 +83,10 @@ flowchart LR
 `update_install.rs`는 사용자 전용 원본 폴더의 쓰기 가능 여부와 `Picagil.exe` 자산의 SHA-256, Windows 파일 버전·제품 정보를 검증한다. 사용자 동의 후 기존 실행 파일을 `.bak`으로 남기고 교체한다. 파일 교체가 끝나면 `update.rs`가 완료 메시지와 재시작 선택을 표시한다. **예**를 누르면 `overlay.rs`가 현재 편집 창을 숨긴다. `update_install.rs`는 교체된 파일을 쓰기·삭제 방지 상태로 열고 해시를 다시 확인한 뒤 새 프로세스를 생성한다. 프로세스를 생성하면 기존 세션을 닫고, 생성 전 검증이나 실행 요청에 실패하면 편집 창을 복원해 오류를 표시한다. **아니요**를 누르면 기존 편집을 이어가며 다음 실행에서 새 파일을 사용한다. 조회·검증·교체 실패는 오류로 알린다.
 
 새 `vX.Y.Z` 태그 push 시 `.github/workflows/release.yml`이 Windows 실행 파일을 빌드해 GitHub Releases에 게시한다. 이번 작업에서는 게시하지 않는다.
+
+### DLL을 찾는 위치
+
+실행 파일은 내려받기 폴더처럼 다른 파일이 섞이는 곳에서도 실행된다. 같은 폴더에 놓인 `version.dll` 같은 파일이 Windows DLL 대신 실행되지 않도록 System32에서만 DLL을 찾는다. `build.rs`가 시작할 때 연결하는 DLL에 [DEPENDENTLOADFLAG](https://learn.microsoft.com/en-us/cpp/build/reference/dependentloadflag)를 적용하고, `main.rs`는 [SetDefaultDllDirectories](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-setdefaultdlldirectories)로 실행 중에 불러오는 DLL도 제한한다. Windows가 위치를 고정하지 않는 DLL은 이 제한을 설정한 뒤에 불러오도록 지연 로드한다. 이런 DLL을 직접 호출하는 코드를 추가하면 `build.rs`의 목록에도 추가한다.
 
 ### 세션이 기억하는 데이터
 
@@ -123,6 +127,8 @@ flowchart LR
 `record_dialog.rs`가 대상과 소리 설정을 받고 `overlay.rs`가 편집 창을 숨긴다. 카운트다운이 끝나면 `recording.rs`가 별도 COM MTA 스레드에서 `capture.rs`의 화면 DC와 DIB를 재사용한다.
 
 `audio_capture.rs`는 선택한 WASAPI 장치만 열고 48kHz 스테레오로 혼합한다. `video_writer.rs`는 Media Foundation에 영상과 소리를 전달한다. 일시정지 중에는 장치를 해제한다. 재개 시 이전 타임스탬프부터 이어간다. 같은 폴더의 임시 MP4를 마무리한 후 지정 파일로 이동한다. 이동 실패 시 임시 경로를 안내한다.
+
+녹화 중 화면·소리·인코더에서 오류가 나면 `recording.rs`가 그때까지의 영상을 같은 방법으로 저장한 뒤 원인을 오류로 알린다. 첫 프레임을 쓰기 전의 오류나 마무리 실패에서는 임시 파일을 지운다. 공간이 없으면 마무리할 수 없으므로 1초마다 저장할 드라이브를 확인해 100MB가 남지 않으면 같은 방법으로 멈춘다. 녹화 스레드는 실행되는 동안 `SetThreadExecutionState`로 절전과 화면 꺼짐을 막는다. `record_dialog.rs`는 Windows 로그오프·종료를 알리는 `WM_ENDSESSION`을 받으면 저장을 마친 뒤 응답한다.
 
 ### 실화면과 순간캡쳐
 

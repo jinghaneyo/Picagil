@@ -136,8 +136,14 @@ class App:
         require(wp.GetExitCodeProcess(self.proc) == 0, '비정상 종료')
 
     def image(self, size=(301, 177)):
-        wait(self.output.exists, 'DIB 출력 없음')
-        with Image.open(self.output) as im:
+        def load():
+            # 파일이 생긴 직후에는 잠시 열리지 않을 수 있다.
+            try:
+                return Image.open(self.output)
+            except (FileNotFoundError, PermissionError):
+                return None
+
+        with wait(load, 'DIB 출력 없음') as im:
             require(im.size == size, f'출력 크기 불일치 {im.size}')
             rgb = im.convert('RGB')
         if size == (301, 177):

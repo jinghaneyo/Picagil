@@ -81,8 +81,8 @@ def snapshot(a, bounds=(450, 250, 950, 500)):
     a.drag(*bounds)
     if a.output.exists():
         a.output.unlink()
-    right, top = bounds[2], bounds[1]
-    a.drag(right - 35, top - 25, right - 35, top - 25)
+    right, bottom = bounds[2], bounds[3]
+    a.drag(right - 35, bottom + 24, right - 35, bottom + 24)
     im = a.image((bounds[2] - bounds[0] + 1, bounds[3] - bounds[1] + 1))
     a.key(27)
     a._extra_text_mode = was_text

@@ -2,15 +2,20 @@ use picagil::{tr, trf};
 use std::path::Path;
 
 use windows::{
-    Win32::Media::MediaFoundation::*,
-    core::{GUID, HSTRING},
+    Win32::{Media::MediaFoundation::*, System::LibraryLoader::LoadLibraryW},
+    core::{GUID, HSTRING, w},
 };
 
 struct MediaFoundation;
 
 impl MediaFoundation {
     fn start() -> Result<Self, String> {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|error| {
+        // 미디어 구성 요소가 없는 Windows N에서는 지연 로드가 앱을 끝내므로 먼저 확인한다.
+        unsafe {
+            LoadLibraryW(w!("mfreadwrite.dll"))
+                .and_then(|_| MFStartup(MF_VERSION, MFSTARTUP_FULL))
+        }
+        .map_err(|error| {
             trf!(
                 "영상 저장 환경을 초기화하지 못했습니다. {error}",
                 "Couldn't initialize video saving. {error}",

@@ -131,7 +131,12 @@ unsafe extern "system" fn proc(
     }
     if !matches!(
         msg,
-        WM_INITDIALOG | WM_COMMAND | WM_CLOSE | WM_TIMER | WM_DISPLAYCHANGE
+        WM_INITDIALOG
+            | WM_COMMAND
+            | WM_CLOSE
+            | WM_TIMER
+            | WM_DISPLAYCHANGE
+            | WM_ENDSESSION
     ) {
         return 0;
     }
@@ -410,6 +415,10 @@ impl Dialog for Panel {
                 )
                 .into());
             }
+        } else if msg == WM_ENDSESSION && id != 0 {
+            // 응답하면 Windows가 곧 프로세스를 끝내므로 저장을 마칠 때까지 기다린다.
+            self.worker = None;
+            return Ok(true);
         } else if matches!(msg, WM_CLOSE | WM_DISPLAYCHANGE)
             || (msg == WM_COMMAND && button == IDCANCEL.0)
         {

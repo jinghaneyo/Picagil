@@ -348,11 +348,13 @@ def media(a, key, folder):
     if key == 'AUD-09':
         time.sleep(5)
         (folder / 'lost').touch()
-        alert(a, '연결 끊김')
+        require('저장했습니다' in alert(a, '연결 끊김'), '저장 안내 누락')
         a.overlay()
-        require(not path.exists(), '장치 상실 후 불완전 최종 파일 생성')
         clean(folder)
-        return '5초 후 합성 마이크 read 실패, 오류 안내·편집 복귀·실패 파일 정리 확인'
+        return (
+            inspect_video(path, 320, 180, 5, True)
+            + ' 5초 후 합성 마이크 read 실패, 원인 안내·편집 복귀·이전 영상 보존 확인'
+        )
     if key == 'TIME-07':
         pause = children(panel)[1311]
         for _ in range(5):
@@ -413,6 +415,58 @@ def media(a, key, folder):
             ' 0·7·14초 파일 탐색 후 오디오 확인; 실제 플레이어 수동 판정 제외'
         )
     return detail
+
+
+@case('SAVE-07')
+def low_space(a, key, folder):
+    a.drag(100, 60, 419, 239)
+    path = output(folder)
+    start(a)
+    time.sleep(5)
+    (folder / 'full').touch()
+    require('저장했습니다' in alert(a, '남은 공간'), '저장 안내 누락')
+    a.overlay()
+    clean(folder)
+    detail = inspect_video(path, 320, 180, 5, False)
+    path.rename(folder / '첫 녹화.MP4')
+    button(a, setup(a), 1)
+    alert(a, '남은 공간')
+    a.overlay()
+    require(not path.exists(), '공간 부족 상태에서 녹화 파일 생성')
+    clean(folder)
+    (folder / 'full').unlink()
+    panel = start(a)
+    time.sleep(3)
+    stop(a, panel)
+    clean(folder)
+    inspect_video(path, 320, 180, 3, False)
+    return (
+        detail
+        + ' 합성 공간 부족에서 그때까지의 영상 저장, 새 녹화 거부, 확보 후 재녹화 확인; 실제 용량 제한 볼륨 제외'
+    )
+
+
+@case('SAVE-11')
+def logoff(a, key, folder):
+    import win32event
+
+    a.drag(100, 60, 419, 239)
+    panel = start(a)
+    time.sleep(5)
+    require(
+        gui.SendMessage(panel, wc.WM_QUERYENDSESSION, 0, 0), '로그오프 거부'
+    )
+    gui.SendMessage(panel, wc.WM_ENDSESSION, 1, 0)
+    # 응답 직후 Windows가 프로세스를 끝내는 상황을 재현한다.
+    wp.TerminateProcess(a.proc, 1)
+    require(
+        win32event.WaitForSingleObject(a.proc, 10000) == 0, '강제 종료 지연'
+    )
+    clean(folder)
+    return (
+        inspect_video(output(folder), 320, 180, 5, False)
+        + ' 합성 WM_ENDSESSION 응답 직후 강제 종료해도 저장 확인; 실제 로그오프 제외'
+    )
 
 
 @case('FLOW-08', 'SAVE-10')

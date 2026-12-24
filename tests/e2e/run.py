@@ -34,7 +34,6 @@ SKIP_REASONS = {
     'REC-11': '실제 시스템 포인터 이동과 비교 필요',
     'AUD-07': '120초 동기 AV 시험 소스와 독립 시간 기준 필요',
     'SAVE-06': '쓰기 제한된 녹화 저장 위치와 파일 선택기 필요',
-    'SAVE-07': '고정 용량 제한 시험 볼륨 필요',
     'UPD-18': '워크플로 태그 조건은 별도 수동 시험',
 }
 REPORT = fixture.ROOT / 'docs' / datetime.date.today().strftime('%Y%m%d')

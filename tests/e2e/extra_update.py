@@ -110,7 +110,11 @@ def replay(desktop, exe, key, folder):
                 '모니터 변경 안내 없음',
             )
             a.send(alert, wc.WM_CLOSE)
-            wait(lambda: not gui.IsWindow(alert), '오류 창 닫기 실패')
+            require(
+                event.WaitForSingleObject(a.proc, 6000) == 0
+                and wp.GetExitCodeProcess(a.proc) == 1,
+                '오류 종료 실패',
+            )
             require(not a.output.exists(), '잘못된 복사')
         elif key == 'FLOW-06':
             setting(a, 7, 119)

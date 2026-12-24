@@ -328,6 +328,12 @@ fn dispatch_input(message: &mut MSG) {
         }
         DispatchMessageW(message);
     }
+    // 메뉴는 열려 있는 동안 받은 종료 메시지를 꺼내 버리므로 다시 넣는다.
+    if SESSION
+        .with(|cell| cell.borrow().as_ref().is_some_and(|app| app.closing))
+    {
+        unsafe { PostQuitMessage(0) };
+    }
 }
 
 impl Session {

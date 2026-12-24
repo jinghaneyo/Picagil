@@ -1,6 +1,6 @@
 # Picagil 제품 요구사항서
 
-**Windows x64 · 0.5.3**
+**Windows x64 · 0.5.4**
 
 [네이티브 아키텍처](architecture.md) · [구현 순서, 인수 시험 및 절체 절차](implementation-and-cutover.md)
 

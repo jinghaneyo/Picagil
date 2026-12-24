@@ -487,6 +487,7 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
         draft_and_finished_history_are_independent();
         close_during_text_input_skips_copy();
         clicking_outside_the_language_menu_keeps_the_selection();
+        closing_while_a_menu_is_open_still_quits();
     });
 }
 
@@ -872,6 +873,57 @@ fn clicking_outside_the_language_menu_keeps_the_selection() {
             );
         });
         send(main, WM_CLOSE, 0, 0, 0);
+    });
+}
+
+fn closing_while_a_menu_is_open_still_quits() {
+    unsafe extern "system" fn escape(hwnd: HWND, _: u32, id: usize, _: u32) {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), id);
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_KEYDOWN,
+                WPARAM(VK_ESCAPE.0 as usize),
+                LPARAM(0),
+            );
+        }
+    }
+    // 메뉴가 열린 동안 닫기 요청을 받고, 이어진 Esc로 메뉴만 닫힌다. 타이머는
+    // 종료 메시지보다 늦게 도착하므로 메뉴가 그 메시지를 꺼낸 뒤에 닫힌다.
+    // 종료 메시지가 다시 들어왔는지는 scenario가 마지막에 확인한다.
+    let close_then_escape = |main| unsafe {
+        PostMessageW(Some(main), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+        assert_ne!(SetTimer(Some(main), 99, 10, Some(escape)), 0);
+    };
+    scenario(|main, _| {
+        let language = button(main, Action::Language);
+        drag(main, language, language);
+        close_then_escape(main);
+        let mut open = MSG::default();
+        assert!(
+            unsafe {
+                PeekMessageW(
+                    &mut open,
+                    Some(main),
+                    SHOW_SETTINGS,
+                    SHOW_SETTINGS,
+                    PM_REMOVE,
+                )
+            }
+            .as_bool()
+        );
+        dispatch_input(&mut open);
+    });
+    scenario(|main, _| {
+        click_tool(main, Action::Tool(Tool::Text));
+        drag(main, (100, 120), (490, 265));
+        close_then_escape(main);
+        dispatch_input(&mut MSG {
+            hwnd: text_hwnd(),
+            message: WM_CONTEXTMENU,
+            lParam: LPARAM(130 << 16 | 110),
+            ..Default::default()
+        });
     });
 }
 

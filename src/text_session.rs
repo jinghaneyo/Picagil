@@ -4,6 +4,7 @@ use crate::{
     text_box::{self, Draft, Frame, Grip, TextDrag},
 };
 use picagil::model::{Annotation, TextBox};
+use picagil::trf;
 use std::time::{Duration, Instant};
 
 // 확정 전 편집은 한 상자 안에서만 되돌린다. 원본 이미지와 다른 마킹은 복제하지 않는다.
@@ -86,13 +87,14 @@ impl Session {
             self.editor.tool == Tool::Text,
             self.active.is_some(),
         );
-        self.toolbar.edit_history = self.active.as_ref().map_or((false, false), |a| {
-            let h = &a.history;
-            (
-                !h.undo.is_empty() || h.before_ime.is_some(),
-                !h.redo.is_empty() && h.before_ime.is_none(),
-            )
-        });
+        self.toolbar.edit_history =
+            self.active.as_ref().map_or((false, false), |a| {
+                let h = &a.history;
+                (
+                    !h.undo.is_empty() || h.before_ime.is_some(),
+                    !h.redo.is_empty() && h.before_ime.is_none(),
+                )
+            });
     }
 
     fn flush_input(&mut self) {
@@ -108,7 +110,12 @@ impl Session {
             return;
         };
         if let Err(error) = active.restore(redo) {
-            self.notice = Some(format!("편집한 글을 복원할 수 없습니다. {error}"));
+            self.notice = Some(trf!(
+                "편집한 글을 복원할 수 없습니다. {error}",
+                "Couldn't restore the edited text. {error}",
+                "編集した文字を復元できません。{error}",
+                "无法恢复已编辑的文字。{error}"
+            ));
             return;
         }
         self.fit_text();
@@ -257,7 +264,8 @@ impl Session {
         unsafe {
             let _ = KillTimer(Some(self.owner()), CARET_TIMER);
         }
-        let focus = unsafe { GetParent(active.input.hwnd()) }.unwrap_or(self.owner());
+        let focus =
+            unsafe { GetParent(active.input.hwnd()) }.unwrap_or(self.owner());
         drop(active.input);
         if save {
             let draft = active.draft;
@@ -272,10 +280,9 @@ impl Session {
     }
 
     pub(super) fn delete_text(&mut self) {
-        let previous = self
-            .active
-            .as_ref()
-            .and_then(|a| a.draft.index.map(|index| (index, a.draft.value.clone())));
+        let previous = self.active.as_ref().and_then(|a| {
+            a.draft.index.map(|index| (index, a.draft.value.clone()))
+        });
         self.finish_text(false);
         if let Some((index, mut value)) = previous {
             value.text.clear();
@@ -356,13 +363,19 @@ impl Session {
             self.finish_text(true);
         }
         let index = self.editor.text_at(p);
-        if (index.is_none() && self.editor.tool != Tool::Text) || !self.editor.on_image(source) {
+        if (index.is_none() && self.editor.tool != Tool::Text)
+            || !self.editor.on_image(source)
+        {
             return false;
         }
         let value = match index.and_then(|i| self.editor.marks.get(i)) {
             Some(Annotation::Text(t)) => t.clone(),
             _ => TextBox {
-                bounds: text_box::default_box(source, self.text_style.size, self.editor.bounds()),
+                bounds: text_box::default_box(
+                    source,
+                    self.text_style.size,
+                    self.editor.bounds(),
+                ),
                 text: String::new(),
                 style: self.text_style.clone(),
             },
@@ -371,7 +384,12 @@ impl Session {
         let input = match NativeEdit::new(hwnd, &value.text) {
             Ok(input) => input,
             Err(e) => {
-                self.notice = Some(format!("글자 입력을 시작할 수 없습니다. {e}"));
+                self.notice = Some(trf!(
+                    "글자 입력을 시작할 수 없습니다. {e}",
+                    "Couldn't start text input. {e}",
+                    "文字入力を開始できません。{e}",
+                    "无法开始输入文字。{e}"
+                ));
                 self.repaint();
                 return true;
             }

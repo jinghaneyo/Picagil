@@ -1,4 +1,5 @@
-use super::ACCESS;
+use super::access;
+use picagil::tr;
 use std::{
     ffi::c_void,
     ptr,
@@ -19,7 +20,7 @@ struct Handle(*mut c_void);
 impl Handle {
     fn new(raw: *mut c_void) -> Result<Self, String> {
         if raw.is_null() {
-            Err(ACCESS.into())
+            Err(access().into())
         } else {
             Ok(Self(raw))
         }
@@ -33,9 +34,19 @@ impl Drop for Handle {
     }
 }
 
-fn append(bytes: &mut Vec<u8>, chunk: &[u8], limit: usize) -> Result<(), String> {
+fn append(
+    bytes: &mut Vec<u8>,
+    chunk: &[u8],
+    limit: usize,
+) -> Result<(), String> {
     if chunk.len() > limit.saturating_sub(bytes.len()) {
-        return Err("업데이트 응답이 예상 크기를 초과했습니다.".into());
+        return Err(tr!(
+            "업데이트 응답이 예상 크기를 초과했습니다.",
+            "The update response is larger than expected.",
+            "更新の応答が想定サイズを超えました。",
+            "更新响应超出预期大小。"
+        )
+        .into());
     }
     bytes.extend_from_slice(chunk);
     Ok(())
@@ -49,12 +60,17 @@ pub(super) fn get(
 ) -> Result<Response, String> {
     let check = || {
         if cancelled.load(Ordering::Relaxed) {
-            Err("업데이트를 취소했습니다.")
+            Err(tr!(
+                "업데이트를 취소했습니다.",
+                "The update was cancelled.",
+                "更新をキャンセルしました。",
+                "已取消更新。"
+            ))
         } else {
             Ok(())
         }
     };
-    let failed = |_: windows::core::Error| ACCESS;
+    let failed = |_: windows::core::Error| access();
     check()?;
     unsafe {
         let session = Handle::new(WinHttpOpen(
@@ -64,8 +80,14 @@ pub(super) fn get(
             PCWSTR::null(),
             0,
         ))?;
-        WinHttpSetTimeouts(session.0, 10000, 10000, 10000, 15000).map_err(failed)?;
-        let connection = Handle::new(WinHttpConnect(session.0, w!("api.github.com"), 443, 0))?;
+        WinHttpSetTimeouts(session.0, 10000, 10000, 10000, 15000)
+            .map_err(failed)?;
+        let connection = Handle::new(WinHttpConnect(
+            session.0,
+            w!("api.github.com"),
+            443,
+            0,
+        ))?;
         let request = Handle::new(WinHttpOpenRequest(
             connection.0,
             w!("GET"),
@@ -102,7 +124,8 @@ pub(super) fn get(
         };
         let headers: Vec<u16> = accept.encode_utf16().collect();
         check()?;
-        WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0).map_err(failed)?;
+        WinHttpSendRequest(request.0, Some(&headers), None, 0, 0, 0)
+            .map_err(failed)?;
         WinHttpReceiveResponse(request.0, ptr::null_mut()).map_err(failed)?;
         let mut status = 0u32;
         let mut length = size_of::<u32>() as u32;
@@ -121,8 +144,13 @@ pub(super) fn get(
             loop {
                 check()?;
                 let mut n = 0;
-                WinHttpReadData(request.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n)
-                    .map_err(failed)?;
+                WinHttpReadData(
+                    request.0,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    &mut n,
+                )
+                .map_err(failed)?;
                 if n == 0 {
                     break;
                 }
@@ -151,7 +179,8 @@ mod tests {
         let stop = AtomicBool::new(false);
         let repo = get(super::super::REPO, false, 1024 * 1024, &stop).unwrap();
         assert_eq!(repo.status, 200);
-        let json: serde_json::Value = serde_json::from_slice(&repo.bytes).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&repo.bytes).unwrap();
         assert_eq!(json["private"], false);
         assert_eq!(json["full_name"], "jinghaneyo/Picagil");
         let (path, limit) = super::super::Request::Latest.endpoint();

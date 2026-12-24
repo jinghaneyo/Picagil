@@ -1,4 +1,5 @@
 """실제 창의 입력부터 합성 장치로 내보낸 결과까지 독립 실행한다."""
+
 import time
 import win32con as wc
 import win32gui as gui
@@ -14,6 +15,7 @@ def case(*ids):
             require(key not in CASES, '중복 시험 ID')
             CASES[key] = fn
         return fn
+
     return register
 
 
@@ -27,9 +29,13 @@ def read(h, msg, value=0):
 
 def changed(image, bounds=(30, 24, 270, 150)):
     left, top, right, bottom = bounds
-    require(0 <= left < right <= image.width and 0 <= top < bottom <= image.height,
-            '이미지 외부 픽셀 판정 금지')
-    return sum(color != (255, 255, 255) for color in image.crop(bounds).getdata())
+    require(
+        0 <= left < right <= image.width and 0 <= top < bottom <= image.height,
+        '이미지 외부 픽셀 판정 금지',
+    )
+    return sum(
+        color != (255, 255, 255) for color in image.crop(bounds).getdata()
+    )
 
 
 def text_pixels(image):
@@ -51,7 +57,7 @@ def closing(a, key, folder):
         x, y = w // 2, h // 2
         a.mouse(wc.WM_LBUTTONDOWN, x, y, 1)
         time.sleep(1.15)  # 시작 안내 만료 시점을 넘겨 드래그 유지
-        a.mouse(wc.WM_LBUTTONUP, x+99, y+49)
+        a.mouse(wc.WM_LBUTTONUP, x + 99, y + 49)
         im = a.finish((100, 50))
         require(im.getcolors() == [(5000, (255, 255, 255))], '안내 잔상')
         return '안내 만료 후 100×50 출력, 잔상 없음'
@@ -72,8 +78,21 @@ def closing(a, key, folder):
     return '복사 없이 프로세스 정상 종료'
 
 
-@case('SEL-01', 'SEL-02', 'SEL-03', 'SEL-04', 'SEL-06', 'SEL-07',
-      'VIEW-03', 'VIEW-06', 'VIEW-07', 'VIEW-08', 'COPY-01', 'COPY-02', 'COPY-03')
+@case(
+    'SEL-01',
+    'SEL-02',
+    'SEL-03',
+    'SEL-04',
+    'SEL-06',
+    'SEL-07',
+    'VIEW-03',
+    'VIEW-06',
+    'VIEW-07',
+    'VIEW-08',
+    'COPY-01',
+    'COPY-02',
+    'COPY-03',
+)
 def selection(a, key, folder):
     if key == 'SEL-07':
         a.drag(100, 60, 400, 60)
@@ -91,7 +110,7 @@ def selection(a, key, folder):
         a.key(13)
         a.key(ord('S'))
     if key in ('VIEW-03', 'VIEW-07', 'VIEW-08'):
-        for delta in ([60, 60, 240] if key == 'VIEW-03' else [120]*3):
+        for delta in [60, 60, 240] if key == 'VIEW-03' else [120] * 3:
             a.mouse(wc.WM_MOUSEWHEEL, 100, 60, delta << 16)
         if key == 'VIEW-08':
             a.menu(138, 24)
@@ -107,12 +126,12 @@ def selection(a, key, folder):
     else:
         a.drag(100, 60, 400, 236)
     if key == 'COPY-03':
-        a.drag(280, 35, 280, 35)
+        a.drag(280, 260, 280, 260)
         a.exit()
         im = a.image()
     else:
         if key == 'COPY-02':
-            a.drag(365, 35, 365, 35)
+            a.drag(365, 260, 365, 260)
             first = a.image()
             require(gui.IsWindow(a.h), '복사 후 편집 종료')
             a.output.unlink()
@@ -123,8 +142,19 @@ def selection(a, key, folder):
     return '301×177 네 모서리 일치, 중앙 배경 보존'
 
 
-@case('DRAW-01', 'DRAW-02', 'DRAW-03', 'DRAW-04', 'DRAW-09', 'DRAW-10',
-      'DRAW-11', 'BAR-04', 'LIVE-02', 'LIVE-04', 'SAVE-01')
+@case(
+    'DRAW-01',
+    'DRAW-02',
+    'DRAW-03',
+    'DRAW-04',
+    'DRAW-09',
+    'DRAW-10',
+    'DRAW-11',
+    'BAR-04',
+    'LIVE-02',
+    'LIVE-04',
+    'SAVE-01',
+)
 def drawing(a, key, folder):
     if key == 'DRAW-02':
         a.menu(120, 90)
@@ -145,18 +175,21 @@ def drawing(a, key, folder):
     if key == 'BAR-04':
         a.key(9)
         x, y = a.x + 20, a.y + 95
-        a.drag(x, y, x+100, y+50)
+        a.drag(x, y, x + 100, y + 50)
         a.key(ord('S'))
-        a.drag(x-5, y-5, x+105, y+55)
+        a.drag(x - 5, y - 5, x + 105, y + 55)
         a.key(9)
         im = a.finish((111, 61))
-        require(im.getpixel((5, 25)) == (244, 63, 70), '숨긴 도구막대 자리 마킹 실패')
+        require(
+            im.getpixel((5, 25)) == (244, 63, 70),
+            '숨긴 도구막대 자리 마킹 실패',
+        )
         return 'Tab으로 숨긴 메뉴 자리에서 그린 사각형 확인'
     if key in ('DRAW-10', 'DRAW-11'):
         a.menu(40, 360)
         if key == 'DRAW-10':
             a.select()
-            a.drag(365, 35, 365, 35)
+            a.drag(365, 260, 365, 260)
             require(changed(a.image()) == 0, '되돌리기 후 마킹 잔존')
             a.output.unlink()
         if key == 'DRAW-11':
@@ -180,7 +213,10 @@ def drawing(a, key, folder):
     if key in ('LIVE-04', 'DRAW-09'):
         require(count == 0, '이전 마킹 잔존')
     elif key in ('DRAW-02', 'DRAW-11'):
-        require(count > 100 and im.getpixel((50, 40)) == (255, 255, 255), '타원 윤곽 오류')
+        require(
+            count > 100 and im.getpixel((50, 40)) == (255, 255, 255),
+            '타원 윤곽 오류',
+        )
         if key == 'DRAW-02':
             require((57, 134, 255) in im.getdata(), '파란색 누락')
     elif key in ('DRAW-03', 'DRAW-04'):
@@ -188,8 +224,11 @@ def drawing(a, key, folder):
         bend = im.getpixel((100, 120)) != (255, 255, 255)
         require(bend == (key == 'DRAW-04'), '직선과 자유선의 꺾임 불일치')
     else:
-        require(im.getpixel((50, 80)) == (244, 63, 70) and
-                im.getpixel((140, 85)) == (255, 255, 255), '사각형 테두리 또는 내부 불일치')
+        require(
+            im.getpixel((50, 80)) == (244, 63, 70)
+            and im.getpixel((140, 85)) == (255, 255, 255),
+            '사각형 테두리 또는 내부 불일치',
+        )
     return f'301×177 모서리 일치, 중앙 변경 {count}픽셀'
 
 
@@ -199,12 +238,15 @@ def shortcuts(a, key, folder):
     h = a.dialog('단축키')
     fields = children(h)
     defaults = [594, 338, 340, 325, 0, 0, 0, 0]
-    require([read(fields[1100+i], 0x402) for i in range(8)] == defaults, '기본 키 불일치')
+    require(
+        [read(fields[1100 + i], 0x402) for i in range(8)] == defaults,
+        '기본 키 불일치',
+    )
     if key == 'KEY-01':
         button(a, h, 2)
     else:
         for i, code in enumerate([112, 55, 114, 115, 65, 117, 835, 121]):
-            read(fields[1100+i], 0x401, code)
+            read(fields[1100 + i], 0x401, code)
         button(a, h, 2 if key == 'KEY-04' else 1)
     wait(lambda: not gui.IsWindow(h), '설정 창 닫기 실패')
     path = folder / 'shortcuts.ini'
@@ -227,25 +269,60 @@ def shortcuts(a, key, folder):
 def verify_restart(a):
     a.menu(120, 540)
     fields = children(a.dialog('단축키'))
-    require([read(fields[1100+i], 0x402) for i in range(8)] ==
-            [112, 55, 114, 115, 65, 117, 835, 121], '재실행 후 8개 설정 불일치')
+    require(
+        [read(fields[1100 + i], 0x402) for i in range(8)]
+        == [112, 55, 114, 115, 65, 117, 835, 121],
+        '재실행 후 8개 설정 불일치',
+    )
 
 
-@case('REC-01', 'REC-02', 'REC-04', 'REC-05', 'REC-06', 'REC-07', 'TIME-01', 'TIME-02',
-      'TIME-03', 'TIME-04', 'TIME-05', 'TIME-06', 'AUD-01', 'AUD-02', 'AUD-03', 'AUD-04', 'SAVE-02', 'SAVE-08', 'FLOW-05')
+@case(
+    'REC-01',
+    'REC-02',
+    'REC-04',
+    'REC-05',
+    'REC-06',
+    'REC-07',
+    'TIME-01',
+    'TIME-02',
+    'TIME-03',
+    'TIME-04',
+    'TIME-05',
+    'TIME-06',
+    'AUD-01',
+    'AUD-02',
+    'AUD-03',
+    'AUD-04',
+    'SAVE-02',
+    'SAVE-08',
+    'FLOW-05',
+)
 def recording(a, key, folder):
-    w, h = {'REC-07': (33, 33), 'REC-06': (301, 177), 'FLOW-05': (301, 177)}.get(key, (320, 180))
+    w, h = {
+        'REC-07': (33, 33),
+        'REC-06': (301, 177),
+        'FLOW-05': (301, 177),
+    }.get(key, (320, 180))
     if key in ('FLOW-05', 'SAVE-08'):
         box(a)
         a.key(ord('S'))
     if key != 'REC-01':
-        a.drag(100, 60, 99+w, 59+h)
+        a.drag(100, 60, 99 + w, 59 + h)
     a.menu(90, 500)
     settings = a.dialog('녹화')
     fields = children(settings)
-    for index, value in [(1300, key == 'REC-01'), (1301, key != 'REC-01'),
-                         (1304, True), (1305, True), (1306, False), (1307, False)]:
-        require(read(fields[index], wc.BM_GETCHECK) == value, f'옵션 {index} 초기값 오류')
+    for index, value in [
+        (1300, key == 'REC-01'),
+        (1301, key != 'REC-01'),
+        (1304, True),
+        (1305, True),
+        (1306, False),
+        (1307, False),
+    ]:
+        require(
+            read(fields[index], wc.BM_GETCHECK) == value,
+            f'옵션 {index} 초기값 오류',
+        )
     if key == 'REC-04':
         button(a, settings, 1300)
         wait(lambda: read(fields[1300], wc.BM_GETCHECK), '전체 화면 전환 실패')
@@ -254,7 +331,10 @@ def recording(a, key, folder):
         for index in range(1304, 1308):
             for value in [index >= 1306, index < 1306]:
                 button(a, settings, index)
-                wait(lambda: read(fields[index], wc.BM_GETCHECK) == value, '옵션 전환 실패')
+                wait(
+                    lambda: read(fields[index], wc.BM_GETCHECK) == value,
+                    '옵션 전환 실패',
+                )
         button(a, settings, 2)
         wait(lambda: not gui.IsWindow(settings), '설정 취소 실패')
         a.overlay()
@@ -285,7 +365,9 @@ def recording(a, key, folder):
         return '카운트다운 취소 후 파일 없음'
     wait(lambda: gui.IsWindowEnabled(pause), '녹화 시작 실패', 10)
     elapsed = time.monotonic() - start
-    require(elapsed >= 2.8 if countdown else elapsed < 3, '카운트다운 시간 불일치')
+    require(
+        elapsed >= 2.8 if countdown else elapsed < 3, '카운트다운 시간 불일치'
+    )
     duration = 10 if system or mic else 5
     time.sleep(duration)  # 시나리오의 녹화 구간
     if key in ('TIME-04', 'TIME-05'):
@@ -307,14 +389,34 @@ def recording(a, key, folder):
     if key in ('FLOW-05', 'SAVE-08'):
         im = a.finish((w, h))
         require(changed(im) > 100, '녹화 후 마킹 소실')
-    detail = inspect_video(path, w+w%2, h+h%2, duration, system or mic)
+    detail = inspect_video(path, w + w % 2, h + h % 2, duration, system or mic)
     if key in ('REC-04', 'REC-05', 'REC-06', 'REC-07'):
         import subprocess
-        frames = subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-protocol_whitelist',
-                                 'file', '-i', str(path), '-vf', 'fps=2,scale=1:1,format=gray',
-                                 '-f', 'rawvideo', '-'], check=True, capture_output=True,
-                                timeout=30).stdout
-        require(len(frames) >= 7 and max(frames)-min(frames) > 60, '움직임 없는 영상')
+
+        frames = subprocess.run(
+            [
+                'ffmpeg',
+                '-v',
+                'error',
+                '-nostdin',
+                '-protocol_whitelist',
+                'file',
+                '-i',
+                str(path),
+                '-vf',
+                'fps=2,scale=1:1,format=gray',
+                '-f',
+                'rawvideo',
+                '-',
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        ).stdout
+        require(
+            len(frames) >= 7 and max(frames) - min(frames) > 60,
+            '움직임 없는 영상',
+        )
         detail += ' 프레임 밝기 변화 확인'
     if system or mic:
         detail += ' ' + tones(path, system, mic)
@@ -325,18 +427,45 @@ def tones(path, system, mic):
     import array
     import cmath
     import subprocess
-    cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-protocol_whitelist', 'file',
-           '-ss', '1', '-i', str(path), '-t', '1', '-ac', '1', '-ar', '48000',
-           '-f', 's16le', '-']
-    data = subprocess.run(cmd, timeout=20, capture_output=True, check=True).stdout
+
+    cmd = [
+        'ffmpeg',
+        '-v',
+        'error',
+        '-nostdin',
+        '-protocol_whitelist',
+        'file',
+        '-ss',
+        '1',
+        '-i',
+        str(path),
+        '-t',
+        '1',
+        '-ac',
+        '1',
+        '-ar',
+        '48000',
+        '-f',
+        's16le',
+        '-',
+    ]
+    data = subprocess.run(
+        cmd, timeout=20, capture_output=True, check=True
+    ).stdout
     samples = array.array('h', data)
     require(len(samples) == 48000, '음원 검사 구간 부족')
     evidence = []
     for freq, present in [(1000, system), (440, mic)]:
         step = -2j * cmath.pi * freq / len(samples)
-        amplitude = 2 * abs(sum(v * cmath.exp(step * i)
-                                for i, v in enumerate(samples))) / len(samples)
-        require(amplitude > 800 if present else amplitude < 100, f'{freq}Hz 입력 분리 실패')
+        amplitude = (
+            2
+            * abs(sum(v * cmath.exp(step * i) for i, v in enumerate(samples)))
+            / len(samples)
+        )
+        require(
+            amplitude > 800 if present else amplitude < 100,
+            f'{freq}Hz 입력 분리 실패',
+        )
         evidence.append(f'{freq}Hz 진폭 {amplitude:.1f}')
     return ', '.join(evidence)
 
@@ -369,23 +498,49 @@ def text(a, key, folder):
     else:
         count = text_pixels(im)
         if key == 'FLOW-01':
-            require(im.getpixel((50, 80)) == (244, 63, 70), '글 입력 후 도형 소실')
+            require(
+                im.getpixel((50, 80)) == (244, 63, 70), '글 입력 후 도형 소실'
+            )
     return f'글자 {len(value)}개 입력, 검사 영역 변경 {count}픽셀'
 
 
-@case('UPD-01', 'UPD-02', 'UPD-03', 'UPD-04', 'UPD-05', 'UPD-06',
-      'UPD-07', 'UPD-08', 'UPD-09', 'UPD-12', 'UPD-13')
+@case(
+    'UPD-01',
+    'UPD-02',
+    'UPD-03',
+    'UPD-04',
+    'UPD-05',
+    'UPD-06',
+    'UPD-07',
+    'UPD-08',
+    'UPD-09',
+    'UPD-12',
+    'UPD-13',
+)
 def updates(a, key, folder):
     import hashlib
     import json
     from pathlib import Path
     import tomllib
+
     manifest = Path(__file__).resolve().parents[2] / 'Cargo.toml'
-    current = 'v' + tomllib.loads(manifest.read_text(encoding='utf8'))['package']['version']
+    current = (
+        'v'
+        + tomllib.loads(manifest.read_text(encoding='utf8'))['package'][
+            'version'
+        ]
+    )
     body = b'x' * 1234
-    asset = dict(name='Picagil.exe', id=42, size=len(body), state='uploaded',
-                 digest='sha256:' + hashlib.sha256(body).hexdigest())
-    meta = dict(tag_name='v9.10.0', draft=False, prerelease=False, assets=[asset])
+    asset = dict(
+        name='Picagil.exe',
+        id=42,
+        size=len(body),
+        state='uploaded',
+        digest='sha256:' + hashlib.sha256(body).hexdigest(),
+    )
+    meta = dict(
+        tag_name='v9.10.0', draft=False, prerelease=False, assets=[asset]
+    )
     latest = folder / 'latest'
     box(a)
     a.select()
@@ -402,11 +557,15 @@ def updates(a, key, folder):
             return ' '.join(gui.GetWindowText(fields[i]) for i in (1320, 1330))
 
         offer = expected == 'v9.10.0'
+
         # 제목, 설명, 버튼을 순차 갱신하므로 세 조건이 함께 성립할 때 판정한다.
         def ready():
             text = labels()
-            return (expected in text and bool(gui.IsWindowEnabled(fields[1])) == offer
-                    and (not offer or (current in text and 'MB' in text)))
+            return (
+                expected in text
+                and bool(gui.IsWindowEnabled(fields[1])) == offer
+                and (not offer or (current in text and 'MB' in text))
+            )
 
         wait(ready, '업데이트 안내 또는 교체 버튼 상태 불일치 ' + expected)
         if offer:
@@ -423,7 +582,9 @@ def updates(a, key, folder):
             check('최신 버전', tag_name=current)
     elif key in ('UPD-03', 'UPD-04'):
         (folder / 'repo').write_bytes(b'200' if key == 'UPD-03' else b'404')
-        check('등록된 정식 버전' if key == 'UPD-03' else '찾을 수 없습니다', 404)
+        check(
+            '등록된 정식 버전' if key == 'UPD-03' else '찾을 수 없습니다', 404
+        )
     elif key == 'UPD-05':
         for status in (403, 429):
             check('요청이 제한', status)
@@ -432,14 +593,24 @@ def updates(a, key, folder):
         for tag in (current, 'v0.0.1'):
             check('최신 버전', tag_name=tag)
     elif key == 'UPD-07':
-        for invalid in [dict(draft=True), dict(prerelease=True), dict(tag_name='bad')]:
+        for invalid in [
+            dict(draft=True),
+            dict(prerelease=True),
+            dict(tag_name='bad'),
+        ]:
             check('확인 필요', **invalid)
     elif key == 'UPD-09':
-        for invalid in [[], [dict(asset, state='new')], [dict(asset, size=33554433)],
-                        [dict(asset, digest=None)]]:
+        for invalid in [
+            [],
+            [dict(asset, state='new')],
+            [dict(asset, size=33554433)],
+            [dict(asset, digest=None)],
+        ]:
             check('확인 필요', assets=invalid)
     else:
-        (folder / 'asset').write_bytes(b'200' + (b'z' + body[1:] if key == 'UPD-12' else body))
+        (folder / 'asset').write_bytes(
+            b'200' + (b'z' + body[1:] if key == 'UPD-12' else body)
+        )
         check('v9.10.0')
     require(changed(a.finish()) > 100, '업데이트 창 종료 후 기존 편집 소실')
     return '격리 응답의 안내·버튼 상태 확인, 기존 마킹 복사 성공'
@@ -448,8 +619,8 @@ def updates(a, key, folder):
 @case('BAR-01', 'BAR-03', 'BAR-06')
 def move(a, key, folder):
     x, y = a.x + 90, a.y + 14
-    dx, dy = (-240, 60) if key != 'BAR-06' else (-a.x-70, -a.y-10)
-    a.drag(x, y, x+dx, y+dy, key == 'BAR-03')
+    dx, dy = (-240, 60) if key != 'BAR-06' else (-a.x - 70, -a.y - 10)
+    a.drag(x, y, x + dx, y + dy, key == 'BAR-03')
     if key == 'BAR-06':
         a.x = a.y = 0
     elif key != 'BAR-03':

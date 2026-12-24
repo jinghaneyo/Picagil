@@ -1,5 +1,6 @@
 use crate::{audio_capture::AudioCapture, video_writer::VideoWriter};
 use picagil::{capture::FrameCapture, model::Rect};
+use picagil::{tr, trf};
 use std::{
     fs::{self, File},
     path::{Path, PathBuf},
@@ -53,11 +54,19 @@ impl Recorder {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                     .ok()
                     .map_err(|e| e.to_string())?;
-                let result = save(&path, |temp| record(temp, options, rx, &elapsed));
+                let result =
+                    save(&path, |temp| record(temp, options, rx, &elapsed));
                 unsafe { CoUninitialize() };
                 result
             })
-            .map_err(|e| format!("녹화 스레드를 시작하지 못했습니다. {e}"))?;
+            .map_err(|e| {
+                trf!(
+                    "녹화 스레드를 시작하지 못했습니다. {e}",
+                    "Couldn't start the recording thread. {e}",
+                    "録画スレッドを開始できませんでした。{e}",
+                    "无法启动录制线程。{e}"
+                )
+            })?;
         Ok(Self {
             tx,
             worker: Some(worker),
@@ -75,12 +84,15 @@ impl Recorder {
         if !self.worker.as_ref()?.is_finished() {
             return None;
         }
-        Some(
-            self.worker
-                .take()?
-                .join()
-                .unwrap_or_else(|_| Err("녹화 스레드가 중단되었습니다.".into())),
-        )
+        Some(self.worker.take()?.join().unwrap_or_else(|_| {
+            Err(tr!(
+                "녹화 스레드가 중단되었습니다.",
+                "The recording thread stopped unexpectedly.",
+                "録画スレッドが中断されました。",
+                "录制线程已中断。"
+            )
+            .into())
+        }))
     }
 }
 
@@ -94,7 +106,10 @@ impl Drop for Recorder {
 }
 
 // 같은 폴더에서 인코딩을 완료한 뒤 이동한다. 녹화 중 생긴 동명 파일도 보호한다.
-fn save(path: &Path, encode: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+fn save(
+    path: &Path,
+    encode: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     let temp = path.with_file_name(format!(
         ".picagil-{}-{}.mp4",
         std::process::id(),
@@ -103,7 +118,14 @@ fn save(path: &Path, encode: impl FnOnce(&Path) -> Result<(), String>) -> Result
             .unwrap_or_default()
             .as_nanos()
     ));
-    File::create_new(&temp).map_err(|e| format!("녹화 파일을 만들 수 없습니다. {e}"))?;
+    File::create_new(&temp).map_err(|e| {
+        trf!(
+            "녹화 파일을 만들 수 없습니다. {e}",
+            "Couldn't create the recording file. {e}",
+            "録画ファイルを作成できません。{e}",
+            "无法创建录制文件。{e}"
+        )
+    })?;
     if let Err(e) = encode(&temp) {
         let _ = fs::remove_file(temp);
         return Err(e);
@@ -116,8 +138,7 @@ fn save(path: &Path, encode: impl FnOnce(&Path) -> Result<(), String>) -> Result
         )
     }
     .map_err(|e| {
-        format!(
-            "저장 위치를 변경할 수 없습니다. 녹화 파일은 {}에 있습니다. {e}",
+        trf!("저장 위치를 변경할 수 없습니다. 녹화 파일은 {}에 있습니다. {e}", "Couldn't move the recording to the chosen location. The file is at {}. {e}", "保存先に移動できません。録画ファイルは {} にあります。{e}", "无法移动到保存位置。录制文件位于 {}。{e}";
             temp.display()
         )
     })
@@ -142,10 +163,19 @@ fn record(
     let mut pts = 0;
     let mut samples = 0;
     loop {
-        unsafe { DwmFlush() }.map_err(|e| format!("화면 준비 실패. {e}"))?;
+        unsafe { DwmFlush() }.map_err(|e| {
+            trf!(
+                "화면 준비 실패. {e}",
+                "Couldn't prepare the screen. {e}",
+                "画面の準備に失敗しました。{e}",
+                "画面准备失败。{e}"
+            )
+        })?;
         // 인코더를 준비하는 중에 중지했다면 입력 장치를 열지 않는다.
         if let Ok(command) = rx.try_recv() {
-            if matches!(command, Command::Pause) && matches!(rx.recv(), Ok(Command::Resume)) {
+            if matches!(command, Command::Pause)
+                && matches!(rx.recv(), Ok(Command::Resume))
+            {
                 continue;
             }
             break;
@@ -161,10 +191,13 @@ fn record(
                 break command;
             }
             let image = source.frame(opt.pointer)?;
-            let deadline =
-                Duration::from_secs_f64((pts - base) as f64 / SECOND as f64 + 1.0 / FPS as f64);
-            let command = rx.recv_timeout(deadline.saturating_sub(start.elapsed()));
-            let end = (base + (start.elapsed().as_nanos() / 100) as i64).max(pts + 1);
+            let deadline = Duration::from_secs_f64(
+                (pts - base) as f64 / SECOND as f64 + 1.0 / FPS as f64,
+            );
+            let command =
+                rx.recv_timeout(deadline.saturating_sub(start.elapsed()));
+            let end =
+                (base + (start.elapsed().as_nanos() / 100) as i64).max(pts + 1);
             writer.video(image, pts, end - pts)?;
             if let Some(a) = &mut audio {
                 let target = end * RATE / SECOND;
@@ -185,12 +218,20 @@ fn record(
             }
         };
         drop(audio);
-        if !matches!(command, Command::Pause) || !matches!(rx.recv(), Ok(Command::Resume)) {
+        if !matches!(command, Command::Pause)
+            || !matches!(rx.recv(), Ok(Command::Resume))
+        {
             break;
         }
     }
     if pts == 0 {
-        return Err("녹화 준비 중 취소했습니다. 파일을 저장하지 않았습니다.".into());
+        return Err(tr!(
+            "녹화 준비 중 취소했습니다. 파일을 저장하지 않았습니다.",
+            "Cancelled before recording started. No file was saved.",
+            "録画の準備中にキャンセルしました。ファイルは保存されていません。",
+            "已在录制准备期间取消。未保存文件。"
+        )
+        .into());
     }
     writer.finish()
 }
@@ -200,8 +241,8 @@ mod tests {
     use super::*;
     #[test]
     fn concurrent_destination_is_never_overwritten() {
-        let path =
-            std::env::temp_dir().join(format!("picagil-conflict-{}.mp4", std::process::id()));
+        let path = std::env::temp_dir()
+            .join(format!("picagil-conflict-{}.mp4", std::process::id()));
         let mut recovery = PathBuf::new();
         let result = save(&path, |p| {
             recovery = p.to_owned();
@@ -223,7 +264,8 @@ mod tests {
 
     #[test]
     fn failed_encoding_preserves_original_and_cleans_temp() {
-        let path = std::env::temp_dir().join(format!("picagil-save-{}.mp4", std::process::id()));
+        let path = std::env::temp_dir()
+            .join(format!("picagil-save-{}.mp4", std::process::id()));
         File::create_new(&path).unwrap();
         fs::write(&path, b"original").unwrap();
         let mut partial = PathBuf::new();

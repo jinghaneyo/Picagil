@@ -17,10 +17,14 @@ mod update;
 mod update_install;
 mod video_writer;
 
+use picagil::i18n;
+use picagil::trf;
 use std::process::ExitCode;
 use windows::{
     Win32::{
-        System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+        System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        },
         UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
     },
     core::{HSTRING, w},
@@ -31,13 +35,21 @@ fn run() -> Result<(), String> {
     let tiles = picagil::capture::capture_desktop()?;
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
         .ok()
-        .map_err(|e| format!("그래픽 환경을 초기화할 수 없습니다. {e}"))?;
+        .map_err(|e| {
+            trf!(
+                "그래픽 환경을 초기화할 수 없습니다. {e}",
+                "Couldn't initialize graphics. {e}",
+                "グラフィックス環境を初期化できません。{e}",
+                "无法初始化图形环境。{e}"
+            )
+        })?;
     let result = overlay::run(tiles);
     unsafe { CoUninitialize() };
     result
 }
 
 fn main() -> ExitCode {
+    i18n::set(dialogs::load_language());
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

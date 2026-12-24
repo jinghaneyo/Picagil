@@ -1,4 +1,5 @@
 """Windows 전용. python -B tests/e2e/run.py [--mutations]"""
+
 import argparse
 import collections
 import csv
@@ -53,6 +54,7 @@ def reason(error):
 
 def invoke(desktop, exe, key, work, sessions=None):
     import scenarios
+
     folder = work / uuid.uuid4().hex
     folder.mkdir()
     if key in ('LIVE-06', 'FLOW-04'):
@@ -62,6 +64,7 @@ def invoke(desktop, exe, key, work, sessions=None):
     with desktop.launch(exe, folder) as app:
         app.overlay()
         import win32api
+
         if win32api.GetSystemMetrics(80) != 1 or app.scale != 1 or app.x < 750:
             return 'SKIP', '단일 모니터와 100% 배율, 충분한 화면 크기 필요'
         detail = scenarios.CASES[key](app, key, folder)
@@ -85,14 +88,34 @@ def incremental(work):
 
 def mutations(desktop, work, record):
     changes = [
-        ('render.rs', 'Annotation::Text(text) => self.lettering(g, text, None, 1.0),',
-         'Annotation::Text(_) => Ok(()),', 'FLOW-01', '글자 출력 누락'),
-        ('clipboard.rs', 'output.copy_from_slice(&input[..3]);',
-         'output.copy_from_slice(&[0,0,0]);', 'SEL-01', '모서리 색'),
-        ('shortcuts.rs', "CONTROL | u16::from(b'R'),",
-         "CONTROL | u16::from(b'Q'),", 'KEY-01', '기본 키'),
-        ('record_dialog.rs', 'checks.unwrap_or([true, true, false, false])',
-         'checks.unwrap_or([false, true, false, false])', 'REC-01', '옵션 1304'),
+        (
+            'render.rs',
+            'Annotation::Text(text) => self.lettering(g, text, None, 1.0),',
+            'Annotation::Text(_) => Ok(()),',
+            'FLOW-01',
+            '글자 출력 누락',
+        ),
+        (
+            'clipboard.rs',
+            'output.copy_from_slice(&input[..3]);',
+            'output.copy_from_slice(&[0,0,0]);',
+            'SEL-01',
+            '모서리 색',
+        ),
+        (
+            'shortcuts.rs',
+            "CONTROL | u16::from(b'R'),",
+            "CONTROL | u16::from(b'Q'),",
+            'KEY-01',
+            '기본 키',
+        ),
+        (
+            'record_dialog.rs',
+            'checks.unwrap_or([true, true, false, false])',
+            'checks.unwrap_or([false, true, false, false])',
+            'REC-01',
+            '옵션 1304',
+        ),
     ]
     for file, before, after, key, expected in changes:
         started = time.monotonic()
@@ -111,10 +134,19 @@ def mutations(desktop, work, record):
             source.write_bytes(original)
             exe = fixture.build(work)
         status, _ = invoke(desktop, exe, key, work)
-        ok = bool(caught) and status == 'PARTIAL' and source.read_bytes() == original
-        record('FAULT-' + key, 'PASS' if ok else 'FAIL',
-               f'{file} 변경 검출 후 복원·재시험 성공 ({caught})' if ok else '검출 또는 복원 확인 실패',
-               elapsed(started))
+        ok = (
+            bool(caught)
+            and status == 'PARTIAL'
+            and source.read_bytes() == original
+        )
+        record(
+            'FAULT-' + key,
+            'PASS' if ok else 'FAIL',
+            f'{file} 변경 검출 후 복원·재시험 성공 ({caught})'
+            if ok
+            else '검출 또는 복원 확인 실패',
+            elapsed(started),
+        )
 
 
 def execute(work, record, faults):
@@ -123,8 +155,12 @@ def execute(work, record, faults):
     exe = fixture.build(work)
     try:
         incremental(work)
-        record('LIC-03', 'PASS', '별도 사본에서 LICENSE 변경 및 복원 후 매번 PE 내장 원문 일치',
-               elapsed(start))
+        record(
+            'LIC-03',
+            'PASS',
+            '별도 사본에서 LICENSE 변경 및 복원 후 매번 PE 내장 원문 일치',
+            elapsed(start),
+        )
     except Exception as error:
         record('LIC-03', 'FAIL', reason(error), elapsed(start))
         raise
@@ -144,7 +180,12 @@ def execute(work, record, faults):
     import extra_monitors
     import extra_update
 
-    sessions = {**extra_keys.CASES, **extra_monitors.CASES, **extra_update.CASES, **extra_start.CASES}
+    sessions = {
+        **extra_keys.CASES,
+        **extra_monitors.CASES,
+        **extra_update.CASES,
+        **extra_start.CASES,
+    }
     fixture.devices(work)
     exe = fixture.upgrade_pair(work)
     try:
@@ -154,7 +195,9 @@ def execute(work, record, faults):
         return
     for key, fn in {**scenarios.CASES, **sessions}.items():
         start = time.monotonic()
-        if (fn == scenarios.recording or fn.__module__ == extra_media.__name__) and not all(shutil.which(t) for t in ['ffmpeg', 'ffprobe']):
+        if (
+            fn == scenarios.recording or fn.__module__ == extra_media.__name__
+        ) and not all(shutil.which(t) for t in ['ffmpeg', 'ffprobe']):
             record(key, 'SKIP', 'FFmpeg/ffprobe 필요', 0)
             continue
         try:
@@ -170,20 +213,31 @@ def execute(work, record, faults):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--mutations', action='store_true', help='시험 사본에서 결함 검출과 복원 확인')
+    parser.add_argument(
+        '--mutations',
+        action='store_true',
+        help='시험 사본에서 결함 검출과 복원 확인',
+    )
     args = parser.parse_args()
     cases = {}
     for name in ('system', 'capture', 'text', 'media', 'release'):
-        for line in (HERE / (name + '.md')).read_text(encoding='utf8').splitlines():
+        for line in (
+            (HERE / (name + '.md')).read_text(encoding='utf8').splitlines()
+        ):
             if re.match(r'^\| [A-Z]+-\d+ \|', line):
-                key, priority, _, title = [v.strip() for v in line.split('|')[1:5]]
+                key, priority, _, title = [
+                    v.strip() for v in line.split('|')[1:5]
+                ]
                 if key in cases:
                     raise ValueError('중복 ID')
                 cases[key] = [priority, title]
     results = {}
 
     def record(key, status, detail, seconds):
-        if re.search(r'(?i)(bearer\s|gh[pousr]_|github_pat_|password\s*=|token\s*=)', detail):
+        if re.search(
+            r'(?i)(bearer\s|gh[pousr]_|github_pat_|password\s*=|token\s*=)',
+            detail,
+        ):
             status, detail = 'FAIL', '민감 정보 의심으로 세부 출력 차단'
         results[key] = [status, round(seconds, 3), detail]
         print(key, status, detail, flush=True)
@@ -193,9 +247,17 @@ def main():
         if sys.platform != 'win32' or not shutil.which('cargo'):
             record('ENV', 'SKIP', 'Windows x64·Cargo 필요', 0)
         else:
-            subprocess.run(['cargo', 'build', '--offline', '--locked', '--release'],
-                           cwd=fixture.ROOT, check=True, timeout=600, capture_output=True)
-            exe = fixture.ROOT / 'target/x86_64-pc-windows-msvc/release/picagil.exe'
+            subprocess.run(
+                ['cargo', 'build', '--offline', '--locked', '--release'],
+                cwd=fixture.ROOT,
+                check=True,
+                timeout=600,
+                capture_output=True,
+            )
+            exe = (
+                fixture.ROOT
+                / 'target/x86_64-pc-windows-msvc/release/picagil.exe'
+            )
             license_checks.run(exe, record)
             work = fixture.create()
             execute(work, record, args.mutations)
@@ -208,13 +270,26 @@ def main():
             except Exception as error:
                 record('CLEANUP', 'FAIL', reason(error) + ' ' + work.name, 0)
         REPORT.mkdir(exist_ok=True, parents=True)
-        report = REPORT / ('E2E-' + datetime.datetime.now().strftime('%H%M%S-%f') + '.csv')
+        report = REPORT / (
+            'E2E-' + datetime.datetime.now().strftime('%H%M%S-%f') + '.csv'
+        )
         counts = collections.Counter()
         with report.open('x', encoding='utf-8-sig', newline='') as stream:
             writer = csv.writer(stream)
-            writer.writerow(['ID', '우선순위', '시나리오', '상태', '경과 초', '실측 근거 또는 보류 사유'])
+            writer.writerow(
+                [
+                    'ID',
+                    '우선순위',
+                    '시나리오',
+                    '상태',
+                    '경과 초',
+                    '실측 근거 또는 보류 사유',
+                ]
+            )
             for key in dict.fromkeys([*cases, *results]):
-                default = SKIP_REASONS.get(key, '선행 실행 중단 또는 환경 미준비')
+                default = SKIP_REASONS.get(
+                    key, '선행 실행 중단 또는 환경 미준비'
+                )
                 row = results.get(key, ['SKIP', '', default])
                 writer.writerow([key, *cases.get(key, ['', '실행 점검']), *row])
                 if key in cases:

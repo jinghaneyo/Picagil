@@ -1,10 +1,13 @@
 use crate::{
     live_panel,
+    popup::dialog_text,
     recording::{Command, Options, Recorder},
 };
 use picagil::model::Rect;
+use picagil::{tr, trf};
 use std::{
-    cell::RefCell, ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, time::Instant,
+    cell::RefCell, ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf,
+    time::Instant,
 };
 use windows::{
     Win32::{
@@ -37,14 +40,27 @@ fn path(owner: HWND) -> Result<Option<PathBuf>, String> {
     for (dst, src) in buffer.iter_mut().zip(name.encode_utf16()) {
         *dst = src;
     }
+    // 저장 대화상자가 닫힐 때까지 문자열 메모리를 유지한다.
+    let filter = HSTRING::from(tr!(
+        "MP4 동영상 (*.mp4)\0*.mp4\0",
+        "MP4 video (*.mp4)\0*.mp4\0",
+        "MP4 動画 (*.mp4)\0*.mp4\0",
+        "MP4 视频 (*.mp4)\0*.mp4\0"
+    ));
+    let title = HSTRING::from(tr!(
+        "녹화 저장 위치",
+        "Save recording as",
+        "録画の保存先",
+        "录制保存位置"
+    ));
     let mut ofn = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: owner,
         lpstrFile: PWSTR(buffer.as_mut_ptr()),
         nMaxFile: buffer.len() as u32,
-        lpstrFilter: w!("MP4 동영상 (*.mp4)\0*.mp4\0"),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrDefExt: w!("mp4"),
-        lpstrTitle: w!("녹화 저장 위치"),
+        lpstrTitle: PCWSTR(title.as_ptr()),
         Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST,
         ..Default::default()
     };
@@ -53,7 +69,12 @@ fn path(owner: HWND) -> Result<Option<PathBuf>, String> {
         return if code == 0 {
             Ok(None)
         } else {
-            Err(format!("저장 대화상자를 열 수 없습니다. {code}"))
+            Err(trf!(
+                "저장 대화상자를 열 수 없습니다. {code}",
+                "Couldn't open the save dialog. {code}",
+                "保存ダイアログを開けません。{code}",
+                "无法打开保存对话框。{code}"
+            ))
         };
     }
     let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
@@ -62,7 +83,13 @@ fn path(owner: HWND) -> Result<Option<PathBuf>, String> {
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
     {
-        return Err("파일 이름 끝에 .mp4를 붙여 주세요.".into());
+        return Err(tr!(
+            "파일 이름 끝에 .mp4를 붙여 주세요.",
+            "The file name must end with .mp4.",
+            "ファイル名の末尾に .mp4 を付けてください。",
+            "文件名必须以 .mp4 结尾。"
+        )
+        .into());
     }
     Ok(Some(path))
 }
@@ -90,7 +117,12 @@ struct Modal<'a> {
     error: Option<String>,
 }
 
-unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isize {
+unsafe extern "system" fn proc(
+    h: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+) -> isize {
     if let Some(result) = crate::popup::handle(h, msg, wp, lp) {
         return result;
     }
@@ -104,7 +136,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isi
         return 0;
     }
     // 동기 모달 호출 동안만 유효한 상태다. 컨트롤 메시지의 재진입을 차단한다.
-    let ptr = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) } as *const RefCell<Modal<'_>>;
+    let ptr = unsafe { GetWindowLongPtrW(h, GWLP_USERDATA) }
+        as *const RefCell<Modal<'_>>;
     let Some(cell) = (unsafe { ptr.as_ref() }) else {
         return 0;
     };
@@ -123,8 +156,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> isi
     1
 }
 
-pub(crate) fn modal(owner: Option<HWND>, id: usize, dialog: &mut dyn Dialog) -> Result<(), String> {
-    let instance = unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
+pub(crate) fn modal(
+    owner: Option<HWND>,
+    id: usize,
+    dialog: &mut dyn Dialog,
+) -> Result<(), String> {
+    let instance =
+        unsafe { GetModuleHandleW(None) }.map_err(|e| e.to_string())?;
     let state = RefCell::new(Modal {
         dialog,
         error: None,
@@ -139,7 +177,13 @@ pub(crate) fn modal(owner: Option<HWND>, id: usize, dialog: &mut dyn Dialog) -> 
         )
     };
     if result != 1 {
-        return Err("대화상자가 예기치 않게 종료되었습니다.".into());
+        return Err(tr!(
+            "대화상자가 예기치 않게 종료되었습니다.",
+            "The dialog closed unexpectedly.",
+            "ダイアログが予期せず終了しました。",
+            "对话框意外关闭。"
+        )
+        .into());
     }
     state.into_inner().error.map_or(Ok(()), Err)
 }
@@ -159,14 +203,15 @@ impl Dialog for Setup<'_> {
         match msg {
             WM_INITDIALOG => unsafe {
                 for (i, r) in self.screens.iter().enumerate() {
-                    let text = HSTRING::from(format!(
-                        "모니터 {}   {} × {}   ({}, {})",
-                        i + 1,
-                        r.width(),
-                        r.height(),
-                        r.left,
-                        r.top
-                    ));
+                    let text = HSTRING::from(
+                        trf!("모니터 {}   {} × {}   ({}, {})", "Monitor {}   {} × {}   ({}, {})", "モニター {}   {} × {}   ({}, {})", "显示器 {}   {} × {}   ({}, {})";
+                            i + 1,
+                            r.width(),
+                            r.height(),
+                            r.left,
+                            r.top
+                        ),
+                    );
                     SendDlgItemMessageW(
                         h,
                         1302,
@@ -180,53 +225,92 @@ impl Dialog for Setup<'_> {
                     .iter()
                     .position(|r| *r == self.host)
                     .unwrap_or_default();
-                SendDlgItemMessageW(h, 1302, CB_SETCURSEL, WPARAM(index), LPARAM(0));
+                SendDlgItemMessageW(
+                    h,
+                    1302,
+                    CB_SETCURSEL,
+                    WPARAM(index),
+                    LPARAM(0),
+                );
                 let radio = if let Some(r) = self.selection {
                     label(
                         h,
                         1301,
-                        &format!("선택 영역   {} × {}", r.width(), r.height()),
+                        &trf!("선택 영역   {} × {}", "Selected area   {} × {}", "選択範囲   {} × {}", "所选区域   {} × {}"; r.width(), r.height()),
                     );
                     1301
                 } else {
                     1300
                 };
-                CheckRadioButton(h, 1300, 1301, radio).map_err(|e| e.to_string())?;
+                CheckRadioButton(h, 1300, 1301, radio)
+                    .map_err(|e| e.to_string())?;
                 for (n, on) in (1304..=1307).zip(self.checks) {
                     if on {
-                        CheckDlgButton(h, n, BST_CHECKED).map_err(|e| e.to_string())?;
+                        CheckDlgButton(h, n, BST_CHECKED)
+                            .map_err(|e| e.to_string())?;
                     }
                 }
             },
-            WM_COMMAND if button == 1302 && id >> 16 == CBN_SELCHANGE as usize => unsafe {
-                CheckRadioButton(h, 1300, 1301, 1300).map_err(|e| e.to_string())?;
+            WM_COMMAND
+                if button == 1302 && id >> 16 == CBN_SELCHANGE as usize =>
+            unsafe {
+                CheckRadioButton(h, 1300, 1301, 1300)
+                    .map_err(|e| e.to_string())?;
             },
-            WM_COMMAND if button == 1303 || (button == 1301 && self.selection.is_none()) => {
-                self.choice = Choice::Pick([1304, 1305, 1306, 1307].map(checked));
+            WM_COMMAND
+                if button == 1303
+                    || (button == 1301 && self.selection.is_none()) =>
+            {
+                self.choice =
+                    Choice::Pick([1304, 1305, 1306, 1307].map(checked));
                 return Ok(true);
             }
             WM_COMMAND if button == IDOK.0 => {
                 let area = if checked(1301) {
-                    self.selection.ok_or("녹화 영역을 먼저 지정하세요.")?
+                    self.selection.ok_or(tr!(
+                        "녹화 영역을 먼저 지정하세요.",
+                        "Choose a recording area first.",
+                        "先に録画範囲を指定してください。",
+                        "请先指定录制区域。"
+                    ))?
                 } else {
-                    let index =
-                        unsafe { SendDlgItemMessageW(h, 1302, CB_GETCURSEL, WPARAM(0), LPARAM(0)) }
-                            .0;
-                    *self
-                        .screens
-                        .get(index as usize)
-                        .ok_or("녹화할 모니터를 선택하세요.")?
+                    let index = unsafe {
+                        SendDlgItemMessageW(
+                            h,
+                            1302,
+                            CB_GETCURSEL,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    }
+                    .0;
+                    *self.screens.get(index as usize).ok_or(tr!(
+                        "녹화할 모니터를 선택하세요.",
+                        "Choose a monitor to record.",
+                        "録画するモニターを選択してください。",
+                        "请选择要录制的显示器。"
+                    ))?
                 };
                 if area.width() < 33 || area.height() < 33 {
-                    return Err("녹화 영역은 가로와 세로가 각각 33픽셀 이상이어야 합니다.".into());
+                    return Err(tr!("녹화 영역은 가로와 세로가 각각 33픽셀 이상이어야 합니다.", "The recording area must be at least 33 pixels wide and 33 pixels high.", "録画範囲は縦横それぞれ 33 ピクセル以上必要です。", "录制区域的宽和高都必须至少为 33 像素。").into());
                 }
                 if let Some(file) = path(h)? {
                     if file.try_exists().map_err(|e| e.to_string())? {
                         unsafe {
                             MessageBoxW(
                                 Some(h),
-                                w!("같은 이름의 파일이 있습니다. 새 이름을 선택하세요."),
-                                w!("Picagil · 녹화 저장"),
+                                &HSTRING::from(tr!(
+                                    "같은 이름의 파일이 있습니다. 새 이름을 선택하세요.",
+                                    "A file with this name already exists. Choose a new name.",
+                                    "同じ名前のファイルがあります。別の名前を選択してください。",
+                                    "已存在同名文件。请选择新名称。"
+                                )),
+                                &HSTRING::from(tr!(
+                                    "Picagil · 녹화 저장",
+                                    "Picagil · Save recording",
+                                    "Picagil · 録画の保存",
+                                    "Picagil · 保存录制"
+                                )),
                                 MB_OK | MB_ICONINFORMATION,
                             );
                         }
@@ -271,6 +355,30 @@ pub fn choose(
     Ok(setup.choice)
 }
 
+pub(crate) fn status(paused: bool, system: bool, mic: bool, t: u64) -> String {
+    let status = if paused {
+        tr!("일시정지", "Paused", "一時停止中", "已暂停")
+    } else {
+        tr!("● 녹화 중", "● Recording", "● 録画中", "● 录制中")
+    };
+    let sound = match (system, mic) {
+        (true, true) => {
+            tr!("소리+마이크", "Audio + mic", "音声+マイク", "声音+麦克风")
+        }
+        (true, false) => {
+            tr!("시스템 소리", "System audio", "システム音声", "系统声音")
+        }
+        (false, true) => tr!("마이크", "Microphone", "マイク", "麦克风"),
+        _ => tr!("무음", "No audio", "音声なし", "无声音"),
+    };
+    format!(
+        "{status}  {:02}:{:02}:{:02}  ·  {sound}",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+}
+
 struct Panel {
     host: Rect,
     options: Options,
@@ -287,12 +395,20 @@ impl Dialog for Panel {
         if msg == WM_INITDIALOG {
             live_panel::position(h, self.host)?;
             unsafe { SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE) }
-                .map_err(|e| format!("녹화 창을 영상에서 제외할 수 없습니다. {e}"))?;
+                .map_err(|e| {
+                    trf!("녹화 창을 영상에서 제외할 수 없습니다. {e}", "Couldn't exclude the recording window from the video. {e}", "録画ウィンドウを動画から除外できません。{e}", "无法将录制窗口从视频中排除。{e}")
+                })?;
             enable(h, 1311, false);
-            label(h, IDCANCEL.0, "취소");
+            label(h, IDCANCEL.0, tr!("취소", "Cancel", "キャンセル", "取消"));
             self.start = Instant::now();
             if unsafe { SetTimer(Some(h), 1, 100, None) } == 0 {
-                return Err("녹화 타이머를 만들 수 없습니다.".into());
+                return Err(tr!(
+                    "녹화 타이머를 만들 수 없습니다.",
+                    "Couldn't create the recording timer.",
+                    "録画タイマーを作成できません。",
+                    "无法创建录制计时器。"
+                )
+                .into());
             }
         } else if matches!(msg, WM_CLOSE | WM_DISPLAYCHANGE)
             || (msg == WM_COMMAND && button == IDCANCEL.0)
@@ -303,7 +419,16 @@ impl Dialog for Panel {
             if !self.saving {
                 worker.send(Command::Stop);
                 self.saving = true;
-                label(h, 1310, "MP4 저장 중…");
+                label(
+                    h,
+                    1310,
+                    tr!(
+                        "MP4 저장 중…",
+                        "Saving MP4…",
+                        "MP4 を保存中…",
+                        "正在保存 MP4…"
+                    ),
+                );
                 enable(h, 1311, false);
                 enable(h, IDCANCEL.0, false);
             }
@@ -318,25 +443,35 @@ impl Dialog for Panel {
             } else {
                 Command::Resume
             });
-            label(
-                h,
-                1311,
-                if self.paused {
-                    "재개"
-                } else {
-                    "일시정지"
-                },
-            );
+            if let Some(text) = dialog_text(if self.paused {
+                "재개"
+            } else {
+                "일시정지"
+            }) {
+                label(h, 1311, text);
+            }
         } else if msg == WM_TIMER && id == 1 {
             if self.worker.is_none() {
                 let delay = if self.options.countdown { 3u64 } else { 0 };
                 let left = delay.saturating_sub(self.start.elapsed().as_secs());
                 if left > 0 {
-                    label(h, 1310, &format!("{left}초 후 녹화 시작"));
+                    label(
+                        h,
+                        1310,
+                        &trf!(
+                            "{left}초 후 녹화 시작",
+                            "Recording starts in {left} s",
+                            "{left}秒後に録画開始",
+                            "{left} 秒后开始录制"
+                        ),
+                    );
                     return Ok(false);
                 }
-                self.worker = Some(Recorder::start(self.options, self.path.clone())?);
-                label(h, IDCANCEL.0, "중지 및 저장");
+                self.worker =
+                    Some(Recorder::start(self.options, self.path.clone())?);
+                if let Some(text) = dialog_text("중지 및 저장") {
+                    label(h, IDCANCEL.0, text);
+                }
                 enable(h, 1311, true);
             }
             if let Some(worker) = &mut self.worker {
@@ -346,25 +481,14 @@ impl Dialog for Panel {
                 }
                 if !self.saving {
                     let t = worker.seconds();
-                    let status = if self.paused {
-                        "일시정지"
-                    } else {
-                        "● 녹화 중"
-                    };
-                    let sound = match (self.options.system, self.options.mic) {
-                        (true, true) => "소리+마이크",
-                        (true, false) => "시스템 소리",
-                        (false, true) => "마이크",
-                        _ => "무음",
-                    };
                     label(
                         h,
                         1310,
-                        &format!(
-                            "{status}  {:02}:{:02}:{:02}  ·  {sound}",
-                            t / 3600,
-                            t / 60 % 60,
-                            t % 60
+                        &status(
+                            self.paused,
+                            self.options.system,
+                            self.options.mic,
+                            t,
                         ),
                     );
                 }
@@ -374,7 +498,11 @@ impl Dialog for Panel {
     }
 }
 
-pub fn run(host: Rect, options: Options, path: PathBuf) -> Result<bool, String> {
+pub fn run(
+    host: Rect,
+    options: Options,
+    path: PathBuf,
+) -> Result<bool, String> {
     let mut panel = Panel {
         host,
         options,
@@ -389,13 +517,23 @@ pub fn run(host: Rect, options: Options, path: PathBuf) -> Result<bool, String> 
 }
 
 #[cfg(test)]
-pub fn probe(owner: HWND, host: Rect, area: Option<Rect>) -> Result<(), String> {
+pub fn probe(
+    owner: HWND,
+    host: Rect,
+    area: Option<Rect>,
+) -> Result<(), String> {
     struct Probe<'a>(Setup<'a>, bool);
     impl Dialog for Probe<'_> {
-        fn event(&mut self, h: HWND, msg: u32, id: usize) -> Result<bool, String> {
+        fn event(
+            &mut self,
+            h: HWND,
+            msg: u32,
+            id: usize,
+        ) -> Result<bool, String> {
             if msg == WM_INITDIALOG {
                 self.0.event(h, msg, id)?;
-                let checked = |n| unsafe { IsDlgButtonChecked(h, n) == BST_CHECKED.0 };
+                let checked =
+                    |n| unsafe { IsDlgButtonChecked(h, n) == BST_CHECKED.0 };
                 self.1 = checked(1301) == self.0.selection.is_some()
                     && checked(1300) != checked(1301)
                     && checked(1304)
@@ -419,7 +557,9 @@ pub fn probe(owner: HWND, host: Rect, area: Option<Rect>) -> Result<(), String> 
         false,
     );
     modal(Some(owner), 104, &mut probe)?;
-    if !probe.1 || !matches!(probe.0.choice, Choice::Pick([true, true, false, false])) {
+    if !probe.1
+        || !matches!(probe.0.choice, Choice::Pick([true, true, false, false]))
+    {
         return Err("녹화 기본 설정이 올바르지 않습니다.".into());
     }
     Ok(())

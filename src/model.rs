@@ -51,7 +51,8 @@ impl Rect {
             self.right.min(other.right),
             self.bottom.min(other.bottom),
         );
-        (overlap.left < overlap.right && overlap.top < overlap.bottom).then_some(overlap)
+        (overlap.left < overlap.right && overlap.top < overlap.bottom)
+            .then_some(overlap)
     }
 }
 
@@ -115,7 +116,7 @@ pub struct TextStyle {
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
-            font: "맑은 고딕".to_owned(),
+            font: crate::i18n::current().font().to_owned(),
             size: 24,
             color: Style::default().color,
             bold: false,

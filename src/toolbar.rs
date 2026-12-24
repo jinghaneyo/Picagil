@@ -2,6 +2,7 @@ use picagil::{
     editor::Editor,
     model::{Point, Rect, Style, TextAlign, TextStyle, Tool},
 };
+use picagil::{i18n, tr, trf};
 use windows_numerics::Matrix3x2;
 
 use crate::{
@@ -30,6 +31,7 @@ pub enum Action {
     ResetZoom,
     Shortcuts,
     Update,
+    Language,
     Tool(Tool),
     Color(u32),
     PickColor,
@@ -298,11 +300,15 @@ impl Toolbar {
         }
         buttons.push((
             Action::Update,
-            area(14.0, height - CAPTION_HEIGHT - 35.0, 68.0, 27.0),
+            area(14.0, height - CAPTION_HEIGHT - 35.0, 54.0, 27.0),
+        ));
+        buttons.push((
+            Action::Language,
+            area(72.0, height - CAPTION_HEIGHT - 35.0, 28.0, 27.0),
         ));
         buttons.push((
             Action::Shortcuts,
-            area(86.0, height - CAPTION_HEIGHT - 35.0, 84.0, 27.0),
+            area(104.0, height - CAPTION_HEIGHT - 35.0, 66.0, 27.0),
         ));
         buttons.push((Action::Live, area(14.0, 485.0 + extra, 54.0, 36.0)));
         buttons.push((Action::Record, area(72.0, 485.0 + extra, 50.0, 36.0)));
@@ -382,8 +388,9 @@ impl Toolbar {
         } else {
             let top_space =
                 (self.origin.y - self.bounds.top as f64) as f32 / self.scale;
-            let bottom_space =
-                self.bounds.height() as f32 / self.scale - top_space - self.height;
+            let bottom_space = self.bounds.height() as f32 / self.scale
+                - top_space
+                - self.height;
             let space = top_space.max(bottom_space);
             // 도구막대 높이 제한으로 위아래 중 한쪽에는 최소 12 논리 픽셀이 남는다.
             let gap = (space - 18.0).clamp(1.0, gap);
@@ -396,13 +403,12 @@ impl Toolbar {
             let x = button.left.min(WIDTH + right_space - UPDATE_HINT_WIDTH);
             return Some(area(x, y, UPDATE_HINT_WIDTH, height));
         };
-        let height = if width < UPDATE_HINT_WIDTH { 42.0 } else { 27.0 };
-        Some(area(
-            x,
-            center - height / 2.0,
-            width,
-            height,
-        ))
+        let height = if width < UPDATE_HINT_WIDTH {
+            42.0
+        } else {
+            27.0
+        };
+        Some(area(x, center - height / 2.0, width, height))
     }
 
     pub fn paint_update_hint(
@@ -435,15 +441,35 @@ impl Toolbar {
         let width = r.right - r.left;
         if width < UPDATE_HINT_WIDTH {
             c.text(
-                "업데이트 가능",
+                tr!(
+                    "업데이트 가능",
+                    "Update available",
+                    "更新があります",
+                    "有可用更新"
+                ),
                 area(r.left, r.top + 2.0, width, 18.0),
                 &g.label,
                 MINT,
             );
-            c.text(tag, area(r.left, r.top + 21.0, width, 17.0), &g.small, TEXT);
+            c.text(
+                tag,
+                area(r.left, r.top + 21.0, width, 17.0),
+                &g.small,
+                TEXT,
+            );
         } else {
             let font = if height < 27.0 { &g.small } else { &g.label };
-            c.text(&format!("{tag} 업데이트 가능"), r, font, MINT);
+            c.text(
+                &trf!(
+                    "{tag} 업데이트 가능",
+                    "{tag} update available",
+                    "{tag} に更新できます",
+                    "{tag} 可更新"
+                ),
+                r,
+                font,
+                MINT,
+            );
         }
         c.transform(Matrix3x2::identity());
     }
@@ -473,11 +499,11 @@ impl Toolbar {
         let mut x = (corner.x.round() as i32 - w)
             .min(bounds.right - w)
             .max(bounds.left);
-        let top = corner.y.round() as i32;
-        let y = if top >= bounds.top + h + gap {
-            top - h - gap
+        let bottom = corner.y.round() as i32;
+        let y = if bottom + gap + h <= bounds.bottom {
+            bottom + gap
         } else {
-            (top + gap).min(bounds.bottom - h)
+            (bottom - gap - h).max(bounds.top)
         };
         if menu {
             let panel_top = self.origin.y as i32;
@@ -514,9 +540,18 @@ impl Toolbar {
                 rect.height() as f32 / dpi,
             );
             let (label, fill, ink) = if action == Action::SelectionCopyAndExit {
-                ("복사 후 종료", MINT, INK)
+                (
+                    tr!(
+                        "복사 후 종료",
+                        "Copy & exit",
+                        "コピーして終了",
+                        "复制并退出"
+                    ),
+                    MINT,
+                    INK,
+                )
             } else {
-                ("복사", PANEL, TEXT)
+                (tr!("복사", "Copy", "コピー", "复制"), PANEL, TEXT)
             };
             c.panel(r, 7.0, fill, 1.0);
             if self.hover == Some(action) {
@@ -603,11 +638,11 @@ impl Toolbar {
         );
         c.text(
             if moving {
-                "Esc · 취소"
+                tr!("Esc · 취소", "Esc · Cancel", "Esc · 取消", "Esc · 取消")
             } else {
-                "끌어 이동"
+                tr!("끌어 이동", "Drag to move", "ドラッグで移動", "拖动移动")
             },
-            area(58.0, 1.0, 68.0, CAPTION_HEIGHT - 1.0),
+            area(48.0, 1.0, 88.0, CAPTION_HEIGHT - 1.0),
             &g.label,
             MINT,
         );
@@ -634,17 +669,37 @@ impl Toolbar {
         } else {
             editor.style.color
         };
-        c.text("색상", area(11.0, 220.0, 35.0, 24.0), &g.small, SUBTLE);
+        c.text(
+            tr!("색상", "Color", "色", "颜色"),
+            area(11.0, 220.0, 35.0, 24.0),
+            &g.small,
+            SUBTLE,
+        );
         if self.text_mode {
-            c.text("글꼴", area(11.0, 274.0, 35.0, 24.0), &g.small, SUBTLE);
             c.text(
-                "Ctrl+Enter  ·  줄바꿈",
+                tr!("글꼴", "Font", "書体", "字体"),
+                area(11.0, 274.0, 35.0, 24.0),
+                &g.small,
+                SUBTLE,
+            );
+            c.text(
+                tr!(
+                    "Ctrl+Enter  ·  줄바꿈",
+                    "Ctrl+Enter  ·  New line",
+                    "Ctrl+Enter  ·  改行",
+                    "Ctrl+Enter  ·  换行"
+                ),
                 area(10.0, 446.0, 164.0, 26.0),
                 &g.small,
                 SUBTLE,
             );
         } else {
-            c.text("굵기", area(11.0, 274.0, 35.0, 24.0), &g.small, SUBTLE);
+            c.text(
+                tr!("굵기", "Width", "太さ", "粗细"),
+                area(11.0, 274.0, 35.0, 24.0),
+                &g.small,
+                SUBTLE,
+            );
             c.text(
                 &format!("{} px", editor.style.width),
                 area(131.0, 274.0, 44.0, 24.0),
@@ -722,7 +777,7 @@ impl Toolbar {
                 c.dot(103.0, cy, 6.5, SUBTLE);
                 c.dot(103.0, cy, 5.5, active_color);
                 c.text(
-                    "직접 선택",
+                    tr!("직접 선택", "Custom", "色を選択", "自定义"),
                     area(113.0, r.top, 57.0, 22.0),
                     &g.small,
                     if hover { MINT } else { SUBTLE },
@@ -734,9 +789,20 @@ impl Toolbar {
                 c.border(r, 8.0, MINT, 1.25);
             }
             match action {
-                Action::Update => c.text("업데이트", r, &g.small, MINT),
+                Action::Update => c.text(
+                    tr!("업데이트", "Update", "更新", "更新"),
+                    r,
+                    &g.small,
+                    MINT,
+                ),
+                Action::Language => c.text(
+                    &i18n::current().code().to_uppercase(),
+                    r,
+                    &g.small,
+                    if hover { MINT } else { TEXT },
+                ),
                 Action::Shortcuts => c.text(
-                    "단축키 설정",
+                    tr!("단축키 설정", "Shortcuts", "キー設定", "快捷键"),
                     r,
                     &g.small,
                     if hover { MINT } else { TEXT },
@@ -750,7 +816,7 @@ impl Toolbar {
                 Action::Tool(Tool::Select) => {
                     corners(c, 34.0, cy, fg);
                     c.text(
-                        "영역 선택",
+                        tr!("영역 선택", "Select", "範囲選択", "选择区域"),
                         area(47.0, r.top, 72.0, 40.0),
                         &g.label,
                         fg,
@@ -760,7 +826,12 @@ impl Toolbar {
                 Action::Tool(Tool::Text) => {
                     c.line((28.0, cy - 6.0), (40.0, cy - 6.0), fg, 2.0);
                     c.line((34.0, cy - 6.0), (34.0, cy + 7.0), fg, 2.0);
-                    c.text("글자", area(47.0, r.top, 36.0, 34.0), &g.label, fg);
+                    c.text(
+                        tr!("글자", "Text", "文字", "文字"),
+                        area(47.0, r.top, 36.0, 34.0),
+                        &g.label,
+                        fg,
+                    );
                     c.text(
                         "T",
                         area(132.0, r.top, 33.0, 34.0),
@@ -839,7 +910,7 @@ impl Toolbar {
                 Action::FinishText => {
                     c.panel(r, 8.0, if hover { 0x285653 } else { ACTIVE }, 1.0);
                     c.text(
-                        "완료",
+                        tr!("완료", "Done", "完了", "完成"),
                         area(20.0, r.top, 43.0, 34.0),
                         &g.label,
                         MINT,
@@ -851,7 +922,12 @@ impl Toolbar {
                         MINT,
                     );
                 }
-                Action::DeleteText => c.text("삭제", r, &g.label, 0xffaaa9),
+                Action::DeleteText => c.text(
+                    tr!("삭제", "Delete", "削除", "删除"),
+                    r,
+                    &g.label,
+                    0xffaaa9,
+                ),
                 Action::Undo | Action::Redo => {
                     let direction =
                         if action == Action::Undo { 1.0 } else { -1.0 };
@@ -883,9 +959,9 @@ impl Toolbar {
                     }
                     c.text(
                         if action == Action::Undo {
-                            "되돌리기"
+                            tr!("되돌리기", "Undo", "元に戻す", "撤销")
                         } else {
-                            "다시 실행"
+                            tr!("다시 실행", "Redo", "やり直し", "重做")
                         },
                         area(r.left + 20.0, r.top, 54.0, 34.0),
                         &g.small,
@@ -908,7 +984,12 @@ impl Toolbar {
                     let ink = if enabled { INK } else { 0xb1c8ca };
                     c.panel(r, 8.0, fill, 1.0);
                     c.text(
-                        "복사 후 종료",
+                        tr!(
+                            "복사 후 종료",
+                            "Copy & exit",
+                            "コピーして終了",
+                            "复制并退出"
+                        ),
                         area(r.left, r.top + 4.0, r.right - r.left, 20.0),
                         &g.label,
                         ink,
@@ -920,10 +1001,30 @@ impl Toolbar {
                         ink,
                     );
                 }
-                Action::CopyFullScreen => c.text("전체 복사", r, &g.label, fg),
-                Action::Live => c.text("실화면", r, &g.label, fg),
-                Action::Record => c.text("녹화", r, &g.label, 0xff999e),
-                Action::Close => c.text("닫기", r, &g.label, fg),
+                Action::CopyFullScreen => c.text(
+                    tr!("전체 복사", "Copy all", "全体コピー", "全屏复制"),
+                    r,
+                    &g.label,
+                    fg,
+                ),
+                Action::Live => c.text(
+                    tr!("실화면", "Live", "ライブ", "实时"),
+                    r,
+                    &g.label,
+                    fg,
+                ),
+                Action::Record => c.text(
+                    tr!("녹화", "Record", "録画", "录制"),
+                    r,
+                    &g.label,
+                    0xff999e,
+                ),
+                Action::Close => c.text(
+                    tr!("닫기", "Close", "閉じる", "关闭"),
+                    r,
+                    &g.label,
+                    fg,
+                ),
                 Action::MoveToolbar | Action::Color(_) | Action::PickColor => {}
             }
         }
@@ -950,17 +1051,17 @@ fn tool_icon(c: &Canvas, tool: Tool, x: f32, y: f32, fg: u32) -> &'static str {
     match tool {
         Tool::Rectangle => {
             c.border(area(x - 9.0, y - 6.5, 18.0, 13.0), 1.5, fg, 1.8);
-            "사각형"
+            tr!("사각형", "Rectangle", "四角形", "矩形")
         }
         Tool::Ellipse => {
             c.border(area(x - 8.0, y - 8.0, 16.0, 16.0), 8.0, fg, 1.8);
-            "타원"
+            tr!("타원", "Ellipse", "楕円", "椭圆")
         }
         Tool::Arrow => {
             c.line((x - 7.0, y + 7.0), (x + 7.0, y - 7.0), fg, 2.0);
             c.line((x - 2.0, y - 7.0), (x + 8.0, y - 7.0), fg, 2.0);
             c.line((x + 7.0, y - 7.0), (x + 7.0, y + 2.0), fg, 2.0);
-            "화살표"
+            tr!("화살표", "Arrow", "矢印", "箭头")
         }
         Tool::Pen => {
             let p = [
@@ -980,9 +1081,9 @@ fn tool_icon(c: &Canvas, tool: Tool, x: f32, y: f32, fg: u32) -> &'static str {
                 );
             }
             c.line((x + 1.0, y - 6.0), (x + 6.0, y - 1.0), fg, 1.6);
-            "자유선"
+            tr!("자유선", "Pen", "ペン", "画笔")
         }
-        Tool::Select => "영역 선택",
-        Tool::Text => "글자",
+        Tool::Select => tr!("영역 선택", "Select", "範囲選択", "选择区域"),
+        Tool::Text => tr!("글자", "Text", "文字", "文字"),
     }
 }

@@ -1,10 +1,18 @@
+use crate::{tr, trf};
 use std::{mem, ptr};
 
 use windows::Win32::{
-    Foundation::{ERROR_SUCCESS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND, SetLastError},
+    Foundation::{
+        ERROR_SUCCESS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
+        SetLastError,
+    },
     System::{
-        DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-        Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
+        DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        },
+        Memory::{
+            GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
+        },
         Ole::CF_DIB,
     },
     UI::WindowsAndMessaging::IsWindow,
@@ -39,7 +47,13 @@ impl LockedMemory {
         unsafe { SetLastError(ERROR_SUCCESS) };
         let result = unsafe { GlobalUnlock(self.handle) };
         if result.is_err() && unsafe { GetLastError() } != ERROR_SUCCESS {
-            return Err("클립보드 메모리 잠금을 해제하지 못했습니다.".into());
+            return Err(tr!(
+                "클립보드 메모리 잠금을 해제하지 못했습니다.",
+                "Couldn't unlock clipboard memory.",
+                "クリップボードのメモリのロックを解除できませんでした。",
+                "无法解除剪贴板内存锁定。"
+            )
+            .into());
         }
         self.active = false;
         Ok(())
@@ -64,17 +78,31 @@ impl PreparedDib {
         let bytes = dib_bytes(image)?;
         let memory = GlobalMemory(
             unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len()) }
-                .map_err(|error| format!("클립보드 메모리를 확보하지 못했습니다: {error}"))?,
+                .map_err(|error| {
+                    trf!("클립보드 메모리를 확보하지 못했습니다: {error}", "Couldn't allocate clipboard memory: {error}", "クリップボード用のメモリを確保できませんでした: {error}", "无法分配剪贴板内存：{error}")
+                })?,
         );
         let address = unsafe { GlobalLock(memory.0) };
         if address.is_null() {
-            return Err("클립보드 메모리를 잠그지 못했습니다.".into());
+            return Err(tr!(
+                "클립보드 메모리를 잠그지 못했습니다.",
+                "Couldn't lock clipboard memory.",
+                "クリップボードのメモリをロックできませんでした。",
+                "无法锁定剪贴板内存。"
+            )
+            .into());
         }
         let mut locked = LockedMemory {
             handle: memory.0,
             active: true,
         };
-        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), address.cast::<u8>(), bytes.len()) };
+        unsafe {
+            ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                address.cast::<u8>(),
+                bytes.len(),
+            )
+        };
         locked.unlock()?;
         Ok(Self {
             memory: Some(memory),
@@ -85,15 +113,35 @@ impl PreparedDib {
         self.publish_with(owner, &mut WindowsClipboard)
     }
 
-    fn publish_with(&mut self, owner: HWND, api: &mut impl ClipboardApi) -> Result<(), CopyError> {
+    fn publish_with(
+        &mut self,
+        owner: HWND,
+        api: &mut impl ClipboardApi,
+    ) -> Result<(), CopyError> {
         let handle = self
             .memory
             .as_ref()
-            .ok_or_else(|| CopyError::Failed("이미 클립보드에 전달한 이미지입니다.".into()))?
+            .ok_or_else(|| {
+                CopyError::Failed(
+                    tr!(
+                        "이미 클립보드에 전달한 이미지입니다.",
+                        "This image was already sent to the clipboard.",
+                        "この画像はすでにクリップボードに渡されています。",
+                        "该图像已传递到剪贴板。"
+                    )
+                    .into(),
+                )
+            })?
             .0;
         if !api.valid_owner(owner) {
             return Err(CopyError::Failed(
-                "클립보드를 소유할 편집 창이 없습니다.".into(),
+                tr!(
+                    "클립보드를 소유할 편집 창이 없습니다.",
+                    "There is no editing window to own the clipboard.",
+                    "クリップボードを所有する編集ウィンドウがありません。",
+                    "没有可拥有剪贴板的编辑窗口。"
+                )
+                .into(),
             ));
         }
         api.open(owner)?;
@@ -108,7 +156,9 @@ impl PreparedDib {
         let closed = session.close();
         match (operation, closed) {
             (Ok(()), Ok(())) => Ok(()),
-            (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(CopyError::Failed(error)),
+            (Err(error), Ok(())) | (Ok(()), Err(error)) => {
+                Err(CopyError::Failed(error))
+            }
             (Err(error), Err(close_error)) => {
                 Err(CopyError::Failed(format!("{error} {close_error}")))
             }
@@ -122,36 +172,74 @@ fn dib_bytes(image: &Image) -> Result<Vec<u8>, String> {
         || image.width > i32::MAX as u32
         || image.height > i32::MAX as u32
     {
-        return Err("복사할 이미지 크기가 유효하지 않습니다.".into());
+        return Err(tr!(
+            "복사할 이미지 크기가 유효하지 않습니다.",
+            "The size of the image to copy isn't valid.",
+            "コピーする画像のサイズが無効です。",
+            "要复制的图像尺寸无效。"
+        )
+        .into());
     }
     let width = image.width as usize;
     let height = image.height as usize;
-    let source_stride = width
-        .checked_mul(4)
-        .ok_or("이미지 행 크기가 너무 큽니다.")?;
-    let expected = source_stride
-        .checked_mul(height)
-        .ok_or("이미지 크기가 너무 큽니다.")?;
+    let source_stride = width.checked_mul(4).ok_or(tr!(
+        "이미지 행 크기가 너무 큽니다.",
+        "The image row is too large.",
+        "画像の行サイズが大きすぎます。",
+        "图像行过大。"
+    ))?;
+    let expected = source_stride.checked_mul(height).ok_or(tr!(
+        "이미지 크기가 너무 큽니다.",
+        "The image is too large.",
+        "画像サイズが大きすぎます。",
+        "图像过大。"
+    ))?;
     if expected > isize::MAX as usize || image.pixels.len() != expected {
-        return Err("이미지 픽셀 수가 가로·세로 크기와 다릅니다.".into());
+        return Err(tr!(
+            "이미지 픽셀 수가 가로·세로 크기와 다릅니다.",
+            "The image pixel count doesn't match its width and height.",
+            "画像のピクセル数が縦横のサイズと一致しません。",
+            "图像像素数与宽高不符。"
+        )
+        .into());
     }
     let stride = width
         .checked_mul(3)
         .and_then(|n| n.checked_add(3))
         .map(|n| n & !3)
-        .ok_or("클립보드 행 크기가 너무 큽니다.")?;
+        .ok_or(tr!(
+            "클립보드 행 크기가 너무 큽니다.",
+            "The clipboard row is too large.",
+            "クリップボードの行サイズが大きすぎます。",
+            "剪贴板行过大。"
+        ))?;
     let payload = stride
         .checked_mul(height)
         .filter(|&n| n <= u32::MAX as usize)
-        .ok_or("클립보드 이미지 크기가 지원 범위를 넘었습니다.")?;
+        .ok_or(tr!(
+            "클립보드 이미지 크기가 지원 범위를 넘었습니다.",
+            "The clipboard image is larger than the supported size.",
+            "クリップボードの画像サイズがサポート範囲を超えています。",
+            "剪贴板图像尺寸超出支持范围。"
+        ))?;
     let total = payload
         .checked_add(40)
         .filter(|&n| n <= isize::MAX as usize)
-        .ok_or("클립보드 메모리 크기가 너무 큽니다.")?;
+        .ok_or(tr!(
+            "클립보드 메모리 크기가 너무 큽니다.",
+            "The clipboard memory size is too large.",
+            "クリップボードのメモリサイズが大きすぎます。",
+            "剪贴板内存过大。"
+        ))?;
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(total)
-        .map_err(|_| "클립보드 변환 메모리를 확보하지 못했습니다.")?;
+    bytes.try_reserve_exact(total).map_err(|_| {
+        tr!(
+            "클립보드 변환 메모리를 확보하지 못했습니다.",
+            "Not enough memory to convert the image for the clipboard.",
+            "クリップボード変換用のメモリを確保できませんでした。",
+            "无法为剪贴板转换分配内存。"
+        )
+    })?;
     bytes.resize(total, 0);
     // CF_DIB는 BMP 파일 헤더 없이 40바이트 BITMAPINFOHEADER부터 시작한다.
     bytes[0..4].copy_from_slice(&40u32.to_le_bytes());
@@ -162,9 +250,13 @@ fn dib_bytes(image: &Image) -> Result<Vec<u8>, String> {
     bytes[20..24].copy_from_slice(&(payload as u32).to_le_bytes());
     for output_y in 0..height {
         let source_y = height - 1 - output_y;
-        let source = &image.pixels[source_y * source_stride..(source_y + 1) * source_stride];
-        let target = &mut bytes[40 + output_y * stride..40 + (output_y + 1) * stride];
-        for (input, output) in source.chunks_exact(4).zip(target.chunks_exact_mut(3)) {
+        let source = &image.pixels
+            [source_y * source_stride..(source_y + 1) * source_stride];
+        let target =
+            &mut bytes[40 + output_y * stride..40 + (output_y + 1) * stride];
+        for (input, output) in
+            source.chunks_exact(4).zip(target.chunks_exact_mut(3))
+        {
             output.copy_from_slice(&input[..3]);
         }
     }
@@ -191,18 +283,38 @@ impl ClipboardApi for WindowsClipboard {
     }
 
     fn empty(&mut self) -> Result<(), String> {
-        unsafe { EmptyClipboard() }
-            .map_err(|error| format!("클립보드를 비우지 못했습니다: {error}"))
+        unsafe { EmptyClipboard() }.map_err(|error| {
+            trf!(
+                "클립보드를 비우지 못했습니다: {error}",
+                "Couldn't clear the clipboard: {error}",
+                "クリップボードを空にできませんでした: {error}",
+                "无法清空剪贴板：{error}"
+            )
+        })
     }
 
     fn set(&mut self, handle: HGLOBAL) -> Result<(), String> {
         unsafe { SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(handle.0))) }
             .map(|_| ())
-            .map_err(|error| format!("클립보드에 이미지를 등록하지 못했습니다: {error}"))
+            .map_err(|error| {
+                trf!(
+                    "클립보드에 이미지를 등록하지 못했습니다: {error}",
+                    "Couldn't put the image on the clipboard: {error}",
+                    "クリップボードに画像を登録できませんでした: {error}",
+                    "无法将图像放入剪贴板：{error}"
+                )
+            })
     }
 
     fn close(&mut self) -> Result<(), String> {
-        unsafe { CloseClipboard() }.map_err(|error| format!("클립보드를 닫지 못했습니다: {error}"))
+        unsafe { CloseClipboard() }.map_err(|error| {
+            trf!(
+                "클립보드를 닫지 못했습니다: {error}",
+                "Couldn't close the clipboard: {error}",
+                "クリップボードを閉じられませんでした: {error}",
+                "无法关闭剪贴板：{error}"
+            )
+        })
     }
 }
 

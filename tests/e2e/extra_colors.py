@@ -1,4 +1,5 @@
 """글꼴 및 색 대화상자에서 확정·취소한 결과를 출력 이미지로 관찰한다."""
+
 import win32gui as gui
 import win32con as wc
 
@@ -41,5 +42,7 @@ def colors(a, key, folder):
     require(expected in first.getdata(), '확정한 글자 색상 누락')
     if key == 'FMT-06':
         second = result.crop((50, 220, 290, 340))
-        require(first.tobytes() == second.tobytes(), '새 상자의 확정 서식 상속 실패')
+        require(
+            first.tobytes() == second.tobytes(), '새 상자의 확정 서식 상속 실패'
+        )
     return f'문자 RGB {expected}, 도형 빨강 유지, 직접 색상 대화상자 처리'

@@ -57,7 +57,12 @@ pub fn default_box(p: Point, size: u32, limits: Rect) -> Rect {
     Rect::new(left, top, left + width, top + height)
 }
 
-pub fn adjusted(drag: TextDrag, current: Point, view: &View, limits: Rect) -> Option<Rect> {
+pub fn adjusted(
+    drag: TextDrag,
+    current: Point,
+    view: &View,
+    limits: Rect,
+) -> Option<Rect> {
     let p = view.to_source(current);
     let (mut r, grip, delta) = match drag {
         TextDrag::Select { .. } => return None,
@@ -95,10 +100,20 @@ pub fn adjusted(drag: TextDrag, current: Point, view: &View, limits: Rect) -> Op
             r = Rect::new(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
         }
         Grip::Resize(x, y) => {
-            (r.left, r.right) =
-                resize_axis((r.left, r.right), x, dx, (limits.left, limits.right), 52);
-            (r.top, r.bottom) =
-                resize_axis((r.top, r.bottom), y, dy, (limits.top, limits.bottom), 32);
+            (r.left, r.right) = resize_axis(
+                (r.left, r.right),
+                x,
+                dx,
+                (limits.left, limits.right),
+                52,
+            );
+            (r.top, r.bottom) = resize_axis(
+                (r.top, r.bottom),
+                y,
+                dy,
+                (limits.top, limits.bottom),
+                32,
+            );
         }
     }
     Some(r)
@@ -134,8 +149,10 @@ pub struct Frame {
 impl Frame {
     pub fn new(view: &View, rect: Rect) -> Self {
         Self {
-            start: view.to_screen(Point::new(rect.left as f64, rect.top as f64)),
-            end: view.to_screen(Point::new(rect.right as f64, rect.bottom as f64)),
+            start: view
+                .to_screen(Point::new(rect.left as f64, rect.top as f64)),
+            end: view
+                .to_screen(Point::new(rect.right as f64, rect.bottom as f64)),
         }
     }
 
@@ -161,13 +178,17 @@ impl Frame {
         let x_slop = slop.min((self.end.x - self.start.x) * 0.2);
         let y_slop = slop.min((self.end.y - self.start.y) * 0.2);
         for (pos, grip) in self.handles() {
-            if (point.x - pos.x).abs() <= x_slop && (point.y - pos.y).abs() <= y_slop {
+            if (point.x - pos.x).abs() <= x_slop
+                && (point.y - pos.y).abs() <= y_slop
+            {
                 return Some(grip);
             }
         }
         let dx = (point.x - self.start.x).min(self.end.x - point.x);
         let dy = (point.y - self.start.y).min(self.end.y - point.y);
-        (dx >= -x_slop && dy >= -y_slop && (dx <= x_slop * 0.5 || dy <= y_slop * 0.5))
+        (dx >= -x_slop
+            && dy >= -y_slop
+            && (dx <= x_slop * 0.5 || dy <= y_slop * 0.5))
             .then_some(Grip::Move)
     }
 }
@@ -178,7 +199,8 @@ mod tests {
     use picagil::editor::Editor;
 
     #[test]
-    fn all_eight_handles_match_zoomed_screen_positions_and_resize_the_correct_edges() {
+    fn all_eight_handles_match_zoomed_screen_positions_and_resize_the_correct_edges()
+     {
         let limits = Rect::new(-1280, -100, 1280, 800);
         let mut editor = Editor::new(vec![limits]);
         editor.wheel(Point::new(-180.0, 95.0), 360);
@@ -221,7 +243,9 @@ mod tests {
             initial,
             grip: Grip::Move,
         };
-        let result = adjusted(drag, Point::new(9000.0, -5500.0), &editor.view, limits).unwrap();
+        let result =
+            adjusted(drag, Point::new(9000.0, -5500.0), &editor.view, limits)
+                .unwrap();
         assert_eq!(result.right, limits.right);
         assert_eq!(result.top, limits.top);
         assert_eq!(

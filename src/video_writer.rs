@@ -1,3 +1,4 @@
+use picagil::{tr, trf};
 use std::path::Path;
 
 use windows::{
@@ -9,8 +10,14 @@ struct MediaFoundation;
 
 impl MediaFoundation {
     fn start() -> Result<Self, String> {
-        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }
-            .map_err(|error| format!("영상 저장 환경을 초기화하지 못했습니다. {error}"))?;
+        unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }.map_err(|error| {
+            trf!(
+                "영상 저장 환경을 초기화하지 못했습니다. {error}",
+                "Couldn't initialize video saving. {error}",
+                "動画の保存環境を初期化できませんでした。{error}",
+                "无法初始化视频保存环境。{error}"
+            )
+        })?;
         Ok(Self)
     }
 }
@@ -47,30 +54,47 @@ impl VideoWriter {
             || !height.is_multiple_of(2)
             || fps == 0
         {
-            return Err("영상 크기는 양의 짝수이고 초당 프레임 수는 양수여야 합니다.".into());
+            return Err(
+                tr!("영상 크기는 양의 짝수이고 초당 프레임 수는 양수여야 합니다.", "The video size must be positive and even, and the frame rate must be positive.", "動画のサイズは正の偶数、フレームレートは正の数である必要があります。", "视频尺寸必须为正偶数，帧率必须为正数。")
+                    .into(),
+            );
         }
         let stride = width
             .checked_mul(4)
             .filter(|stride| *stride <= i32::MAX as u32)
-            .ok_or("영상 한 행의 크기가 지원 범위를 벗어났습니다.")?;
-        let frame_bytes = stride
-            .checked_mul(height)
-            .ok_or("영상 프레임의 크기가 지원 범위를 벗어났습니다.")?;
-        let bitrate = (u64::from(width) * u64::from(height) * u64::from(fps) / 5)
-            .clamp(1_000_000, 100_000_000) as u32;
+            .ok_or(tr!(
+                "영상 한 행의 크기가 지원 범위를 벗어났습니다.",
+                "The video row size is out of the supported range.",
+                "動画の 1 行のサイズがサポート範囲を超えています。",
+                "视频单行大小超出支持范围。"
+            ))?;
+        let frame_bytes = stride.checked_mul(height).ok_or(tr!(
+            "영상 프레임의 크기가 지원 범위를 벗어났습니다.",
+            "The video frame size is out of the supported range.",
+            "動画フレームのサイズがサポート範囲を超えています。",
+            "视频帧大小超出支持范围。"
+        ))?;
+        let bitrate = (u64::from(width) * u64::from(height) * u64::from(fps)
+            / 5)
+        .clamp(1_000_000, 100_000_000) as u32;
         let foundation = MediaFoundation::start()?;
         let configured = unsafe {
             (|| -> windows::core::Result<_> {
-                let writer =
-                    MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, None)?;
+                let writer = MFCreateSinkWriterFromURL(
+                    &HSTRING::from(path.as_os_str()),
+                    None,
+                    None,
+                )?;
 
-                let output = video_type(MFVideoFormat_H264, width, height, fps)?;
+                let output =
+                    video_type(MFVideoFormat_H264, width, height, fps)?;
                 output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
                 // High 프로파일은 4K 프레임을 지원하며 레벨은 인코더가 선택한다.
                 output.SetUINT32(&MF_MT_MPEG2_PROFILE, 100)?;
                 let video_stream = writer.AddStream(&output)?;
 
-                let input = video_type(MFVideoFormat_RGB32, width, height, fps)?;
+                let input =
+                    video_type(MFVideoFormat_RGB32, width, height, fps)?;
                 // 양수 stride는 첫 행이 영상 상단인 BGRA 메모리 배치를 뜻한다.
                 input.SetUINT32(&MF_MT_DEFAULT_STRIDE, stride)?;
                 input.SetUINT32(&MF_MT_SAMPLE_SIZE, frame_bytes)?;
@@ -80,11 +104,15 @@ impl VideoWriter {
 
                 let audio_stream = if audio {
                     let output = audio_type(MFAudioFormat_AAC)?;
-                    output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)?;
+                    output
+                        .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)?;
                     let stream = writer.AddStream(&output)?;
                     let input = audio_type(MFAudioFormat_PCM)?;
                     input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-                    input.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48_000 * 4)?;
+                    input.SetUINT32(
+                        &MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+                        48_000 * 4,
+                    )?;
                     input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
                     writer.SetInputMediaType(stream, &input, None)?;
                     Some(stream)
@@ -95,8 +123,15 @@ impl VideoWriter {
                 Ok((writer, video_stream, audio_stream))
             })()
         };
-        let (writer, video_stream, audio_stream) = configured
-            .map_err(|error| format!("MP4 영상 인코더를 준비하지 못했습니다. {error}"))?;
+        let (writer, video_stream, audio_stream) =
+            configured.map_err(|error| {
+                trf!(
+                    "MP4 영상 인코더를 준비하지 못했습니다. {error}",
+                    "Couldn't prepare the MP4 video encoder. {error}",
+                    "MP4 動画エンコーダーを準備できませんでした。{error}",
+                    "无法准备 MP4 视频编码器。{error}"
+                )
+            })?;
         Ok(Self {
             writer,
             video_stream,
@@ -106,44 +141,94 @@ impl VideoWriter {
         })
     }
 
-    pub fn video(&mut self, bgra: &[u8], time: i64, duration: i64) -> Result<(), String> {
+    pub fn video(
+        &mut self,
+        bgra: &[u8],
+        time: i64,
+        duration: i64,
+    ) -> Result<(), String> {
         if bgra.len() != self.frame_bytes {
-            return Err(format!(
-                "영상 프레임 크기가 일치하지 않습니다. 필요: {}, 입력: {} 바이트",
-                self.frame_bytes,
-                bgra.len()
-            ));
+            return Err(
+                trf!("영상 프레임 크기가 일치하지 않습니다. 필요: {}, 입력: {} 바이트", "The video frame size doesn't match. Expected {} bytes, got {}.", "動画フレームのサイズが一致しません。必要: {}、入力: {} バイト", "视频帧大小不匹配。需要：{}，输入：{} 字节";
+                    self.frame_bytes,
+                    bgra.len()
+                ),
+            );
         }
         self.write(self.video_stream, bgra, time, duration)
-            .map_err(|error| format!("영상 프레임을 저장하지 못했습니다. {error}"))
+            .map_err(|error| {
+                trf!(
+                    "영상 프레임을 저장하지 못했습니다. {error}",
+                    "Couldn't save a video frame. {error}",
+                    "動画フレームを保存できませんでした。{error}",
+                    "无法保存视频帧。{error}"
+                )
+            })
     }
 
-    pub fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String> {
-        let stream = self
-            .audio_stream
-            .ok_or("이 영상에는 오디오 트랙이 없습니다.")?;
+    pub fn audio(
+        &mut self,
+        pcm: &[i16],
+        time: i64,
+        duration: i64,
+    ) -> Result<(), String> {
+        let stream = self.audio_stream.ok_or(tr!(
+            "이 영상에는 오디오 트랙이 없습니다.",
+            "This video has no audio track.",
+            "この動画にはオーディオトラックがありません。",
+            "此视频没有音轨。"
+        ))?;
         if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
-            return Err("오디오 입력은 비어 있지 않은 2채널 interleaved PCM이어야 합니다.".into());
+            return Err(tr!("오디오 입력은 비어 있지 않은 2채널 interleaved PCM이어야 합니다.", "Audio input must be non-empty two-channel interleaved PCM.", "オーディオ入力は空でない 2 チャンネルの interleaved PCM である必要があります。", "音频输入必须是非空的双声道 interleaved PCM。").into());
         }
         // Windows의 i16 메모리 배치는 PCM 입력과 같은 little-endian이다.
         let bytes = unsafe {
-            std::slice::from_raw_parts(pcm.as_ptr().cast::<u8>(), std::mem::size_of_val(pcm))
+            std::slice::from_raw_parts(
+                pcm.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(pcm),
+            )
         };
-        self.write(stream, bytes, time, duration)
-            .map_err(|error| format!("오디오를 저장하지 못했습니다. {error}"))
+        self.write(stream, bytes, time, duration).map_err(|error| {
+            trf!(
+                "오디오를 저장하지 못했습니다. {error}",
+                "Couldn't save the audio. {error}",
+                "オーディオを保存できませんでした。{error}",
+                "无法保存音频。{error}"
+            )
+        })
     }
 
-    fn write(&self, stream: u32, bytes: &[u8], time: i64, duration: i64) -> Result<(), String> {
+    fn write(
+        &self,
+        stream: u32,
+        bytes: &[u8],
+        time: i64,
+        duration: i64,
+    ) -> Result<(), String> {
         if time < 0 || duration <= 0 || time.checked_add(duration).is_none() {
-            return Err("샘플 시각과 길이는 유효한 100ns 단위의 양수 범위여야 합니다.".into());
+            return Err(
+                tr!("샘플 시각과 길이는 유효한 100ns 단위의 양수 범위여야 합니다.", "The sample time and duration must be valid positive 100 ns values.", "サンプルの時刻と長さは 100ns 単位の有効な正の範囲である必要があります。", "样本时间和时长必须是有效的 100ns 单位正值。")
+                    .into(),
+            );
         }
-        let length = u32::try_from(bytes.len()).map_err(|_| "샘플 크기가 너무 큽니다.")?;
+        let length = u32::try_from(bytes.len()).map_err(|_| {
+            tr!(
+                "샘플 크기가 너무 큽니다.",
+                "The sample is too large.",
+                "サンプルサイズが大きすぎます。",
+                "样本过大。"
+            )
+        })?;
         unsafe {
             (|| -> windows::core::Result<()> {
                 let buffer = MFCreateMemoryBuffer(length)?;
                 let mut data = std::ptr::null_mut();
                 buffer.Lock(&mut data, None, None)?;
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr(),
+                    data,
+                    bytes.len(),
+                );
                 buffer.Unlock()?;
                 buffer.SetCurrentLength(length)?;
                 let sample = MFCreateSample()?;
@@ -153,12 +238,25 @@ impl VideoWriter {
                 self.writer.WriteSample(stream, &sample)
             })()
         }
-        .map_err(|error| format!("미디어 샘플 쓰기에 실패했습니다. {error}"))
+        .map_err(|error| {
+            trf!(
+                "미디어 샘플 쓰기에 실패했습니다. {error}",
+                "Couldn't write a media sample. {error}",
+                "メディアサンプルの書き込みに失敗しました。{error}",
+                "写入媒体样本失败。{error}"
+            )
+        })
     }
 
     pub fn finish(self) -> Result<(), String> {
-        unsafe { self.writer.Finalize() }
-            .map_err(|error| format!("MP4 파일 마무리에 실패했습니다. {error}"))
+        unsafe { self.writer.Finalize() }.map_err(|error| {
+            trf!(
+                "MP4 파일 마무리에 실패했습니다. {error}",
+                "Couldn't finish the MP4 file. {error}",
+                "MP4 ファイルの最終処理に失敗しました。{error}",
+                "完成 MP4 文件失败。{error}"
+            )
+        })
     }
 }
 
@@ -172,7 +270,10 @@ unsafe fn video_type(
         let media_type = MFCreateMediaType()?;
         media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         media_type.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
-        media_type.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        media_type.SetUINT32(
+            &MF_MT_INTERLACE_MODE,
+            MFVideoInterlace_Progressive.0 as u32,
+        )?;
         media_type.SetUINT64(
             &MF_MT_FRAME_SIZE,
             (u64::from(width) << 32) | u64::from(height),
@@ -204,7 +305,9 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
-    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    use windows::Win32::System::Com::{
+        COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+    };
 
     struct Com;
 
@@ -250,7 +353,9 @@ mod tests {
             .unwrap();
         let _com = Com;
         let path = TemporaryVideo::reserve();
-        let mut writer = VideoWriter::new(&path.0, 320, 240, 30, audio_packets.is_some()).unwrap();
+        let mut writer =
+            VideoWriter::new(&path.0, 320, 240, 30, audio_packets.is_some())
+                .unwrap();
         let mut frame = vec![0; 320 * 240 * 4];
         for (index, pixel) in frame.chunks_exact_mut(4).enumerate() {
             pixel.copy_from_slice(if index / 320 < 120 {
@@ -270,9 +375,10 @@ mod tests {
             if audio_packets.is_some_and(|count| frame_index < count) {
                 let mut pcm = Vec::with_capacity(1600 * 2);
                 for index in 0..1600 {
-                    let phase =
-                        f64::from(frame_index * 1600 + index) * 440.0 * std::f64::consts::TAU
-                            / 48_000.0;
+                    let phase = f64::from(frame_index * 1600 + index)
+                        * 440.0
+                        * std::f64::consts::TAU
+                        / 48_000.0;
                     let sample = (phase.sin() * 6000.0) as i16;
                     pcm.extend_from_slice(&[sample, sample]);
                 }

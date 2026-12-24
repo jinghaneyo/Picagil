@@ -1,3 +1,4 @@
+use picagil::{tr, trf};
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -33,12 +34,23 @@ impl InstalledUpdate {
             .take(self.size as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| {
-                format!("재시작할 실행 파일을 읽지 못했습니다. {error}")
+                trf!(
+                    "재시작할 실행 파일을 읽지 못했습니다. {error}",
+                    "Couldn't read the program file to restart. {error}",
+                    "再起動する実行ファイルを読み取れませんでした。{error}",
+                    "无法读取要重启的程序文件。{error}"
+                )
             })?;
         if bytes.len() != self.size
             || validate_digest(&bytes, &self.digest).is_err()
         {
-            return Err("교체된 실행 파일이 변경되었습니다.".into());
+            return Err(tr!(
+                "교체된 실행 파일이 변경되었습니다.",
+                "The updated program file has been changed.",
+                "置き換えた実行ファイルが変更されています。",
+                "替换后的程序文件已被更改。"
+            )
+            .into());
         }
         Command::new(&self.path)
             .spawn()
@@ -59,7 +71,12 @@ pub fn install(
     validate_digest(bytes, digest)?;
     validate_pe(bytes)?;
     let current = std::env::current_exe().map_err(|error| {
-        format!("현재 실행 파일 경로를 확인하지 못했습니다: {error}")
+        trf!(
+            "현재 실행 파일 경로를 확인하지 못했습니다: {error}",
+            "Couldn't find the current program path: {error}",
+            "現在の実行ファイルのパスを確認できませんでした: {error}",
+            "无法确认当前程序路径：{error}"
+        )
     })?;
     let mut staged = StagedFile::create(&current)?;
     staged.write(bytes)?;
@@ -71,22 +88,39 @@ pub fn install(
         .take(bytes.len() as u64 + 1)
         .read_to_end(&mut saved)
         .map_err(|error| {
-            format!("업데이트 임시 파일을 읽지 못했습니다: {error}")
+            trf!(
+                "업데이트 임시 파일을 읽지 못했습니다: {error}",
+                "Couldn't read the temporary update file: {error}",
+                "更新用の一時ファイルを読み取れませんでした: {error}",
+                "无法读取更新临时文件：{error}"
+            )
         })?;
     if saved.len() != bytes.len() {
-        return Err("저장된 업데이트 파일의 크기가 다릅니다.".into());
+        return Err(tr!(
+            "저장된 업데이트 파일의 크기가 다릅니다.",
+            "The saved update file has the wrong size.",
+            "保存された更新ファイルのサイズが異なります。",
+            "已保存的更新文件大小不符。"
+        )
+        .into());
     }
     validate_digest(&saved, digest)?;
     validate_pe(&saved)?;
     let expected = [version[0], version[1], version[2], 0];
     if file_version(&staged.path)? != expected {
-        return Err("업데이트 파일의 버전이 릴리스 버전과 다릅니다.".into());
+        return Err(tr!(
+            "업데이트 파일의 버전이 릴리스 버전과 다릅니다.",
+            "The update file version doesn't match the release.",
+            "更新ファイルのバージョンがリリースと異なります。",
+            "更新文件的版本与发布版本不符。"
+        )
+        .into());
     }
 
     let current_lock = read_locked(&current)?;
     if file_version(&current)? >= expected {
         return Err(
-            "디스크에 같거나 더 최신 버전이 있습니다. 프로그램을 다시 실행해 주세요.".into(),
+            tr!("디스크에 같거나 더 최신 버전이 있습니다. 프로그램을 다시 실행해 주세요.", "The same or a newer version is already on disk. Please restart the program.", "同じか新しいバージョンがすでにディスクにあります。プログラムを再起動してください。", "磁盘上已有相同或更新的版本。请重新运行程序。").into(),
         );
     }
     drop(current_lock);
@@ -107,17 +141,35 @@ fn validate_digest(bytes: &[u8], digest: &str) -> Result<(), String> {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
-        return Err("릴리스 SHA-256 값의 형식이 올바르지 않습니다.".into());
+        return Err(tr!(
+            "릴리스 SHA-256 값의 형식이 올바르지 않습니다.",
+            "The release SHA-256 value is malformed.",
+            "リリースの SHA-256 値の形式が正しくありません。",
+            "发布的 SHA-256 值格式不正确。"
+        )
+        .into());
     }
     if format!("{:x}", Sha256::digest(bytes)) != digest {
-        return Err("업데이트 파일의 SHA-256 값이 일치하지 않습니다.".into());
+        return Err(tr!(
+            "업데이트 파일의 SHA-256 값이 일치하지 않습니다.",
+            "The update file's SHA-256 value doesn't match.",
+            "更新ファイルの SHA-256 値が一致しません。",
+            "更新文件的 SHA-256 值不匹配。"
+        )
+        .into());
     }
     Ok(())
 }
 
 fn validate_pe(bytes: &[u8]) -> Result<(), String> {
     let invalid = || {
-        "업데이트 파일이 올바른 Windows x64 실행 파일이 아닙니다.".to_string()
+        tr!(
+            "업데이트 파일이 올바른 Windows x64 실행 파일이 아닙니다.",
+            "The update file isn't a valid Windows x64 program.",
+            "更新ファイルは有効な Windows x64 実行ファイルではありません。",
+            "更新文件不是有效的 Windows x64 程序。"
+        )
+        .to_string()
     };
     if bytes.get(..2) != Some(b"MZ") {
         return Err(invalid());
@@ -154,7 +206,14 @@ fn read_locked(path: &Path) -> Result<File, String> {
         .read(true)
         .share_mode(FILE_SHARE_READ.0)
         .open(path)
-        .map_err(|error| format!("검증용 파일을 잠그지 못했습니다: {error}"))
+        .map_err(|error| {
+            trf!(
+                "검증용 파일을 잠그지 못했습니다: {error}",
+                "Couldn't lock the file for verification: {error}",
+                "検証用ファイルをロックできませんでした: {error}",
+                "无法锁定待验证的文件：{error}"
+            )
+        })
 }
 
 fn wide_path(path: &Path) -> Vec<u16> {
@@ -163,8 +222,15 @@ fn wide_path(path: &Path) -> Vec<u16> {
 
 fn file_version(path: &Path) -> Result<[u16; 4], String> {
     let path = wide_path(path);
-    let invalid =
-        || "실행 파일의 Picagil 버전 정보를 확인하지 못했습니다.".to_string();
+    let invalid = || {
+        tr!(
+            "실행 파일의 Picagil 버전 정보를 확인하지 못했습니다.",
+            "Couldn't verify the program's Picagil version information.",
+            "実行ファイルの Picagil バージョン情報を確認できませんでした。",
+            "无法确认程序文件的 Picagil 版本信息。"
+        )
+        .to_string()
+    };
     let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(path.as_ptr()), None) };
     if size == 0 {
         return Err(invalid());
@@ -178,7 +244,12 @@ fn file_version(path: &Path) -> Result<[u16; 4], String> {
             data.as_mut_ptr().cast(),
         )
         .map_err(|error| {
-            format!("실행 파일 버전 정보를 읽지 못했습니다: {error}")
+            trf!(
+                "실행 파일 버전 정보를 읽지 못했습니다: {error}",
+                "Couldn't read the program version information: {error}",
+                "実行ファイルのバージョン情報を読み取れませんでした: {error}",
+                "无法读取程序文件的版本信息：{error}"
+            )
         })?;
     }
     let mut pointer: *mut c_void = std::ptr::null_mut();
@@ -284,13 +355,22 @@ impl StagedFile {
                     continue;
                 }
                 Err(error) => {
-                    return Err(format!(
-                        "업데이트 임시 파일을 만들지 못했습니다: {error}"
+                    return Err(trf!(
+                        "업데이트 임시 파일을 만들지 못했습니다: {error}",
+                        "Couldn't create a temporary update file: {error}",
+                        "更新用の一時ファイルを作成できませんでした: {error}",
+                        "无法创建更新临时文件：{error}"
                     ));
                 }
             }
         }
-        Err("고유한 업데이트 임시 파일 이름을 확보하지 못했습니다.".into())
+        Err(tr!(
+            "고유한 업데이트 임시 파일 이름을 확보하지 못했습니다.",
+            "Couldn't find a unique name for the temporary update file.",
+            "更新用一時ファイルの一意な名前を確保できませんでした。",
+            "无法获得唯一的更新临时文件名。"
+        )
+        .into())
     }
 
     fn write(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -299,7 +379,12 @@ impl StagedFile {
             .write_all(bytes)
             .and_then(|()| writer.sync_all())
             .map_err(|error| {
-                format!("업데이트 임시 파일을 저장하지 못했습니다: {error}")
+                trf!(
+                    "업데이트 임시 파일을 저장하지 못했습니다: {error}",
+                    "Couldn't save the temporary update file: {error}",
+                    "更新用の一時ファイルを保存できませんでした: {error}",
+                    "无法保存更新临时文件：{error}"
+                )
             })?;
         self.writer.take();
         Ok(())
@@ -335,25 +420,32 @@ fn replace_with_backup(
                 continue;
             }
             Err(error) => {
-                return Err(format!(
-                    "기존 실행 파일을 백업하지 못했습니다: {error}"
+                return Err(trf!(
+                    "기존 실행 파일을 백업하지 못했습니다: {error}",
+                    "Couldn't back up the current program file: {error}",
+                    "既存の実行ファイルをバックアップできませんでした: {error}",
+                    "无法备份现有程序文件：{error}"
                 ));
             }
         }
         if let Err(error) = move_file(staged, current) {
             return match move_file(&backup, current) {
-                Ok(()) => Err(format!(
-                    "업데이트 파일 교체에 실패하여 기존 파일을 복원했습니다: {error}"
+                Ok(()) => Err(trf!(
+                    "업데이트 파일 교체에 실패하여 기존 파일을 복원했습니다: {error}",
+                    "Couldn't replace the program file, so the previous one was restored: {error}",
+                    "ファイルの置き換えに失敗したため、元のファイルを復元しました: {error}",
+                    "替换更新文件失败，已恢复原文件：{error}"
                 )),
-                Err(restore) => Err(format!(
-                    "업데이트 파일 교체 실패: {error}. 기존 파일 복원 실패: {restore}. 복구용 백업: {}",
-                    backup.display()
-                )),
+                Err(restore) => Err(
+                    trf!("업데이트 파일 교체 실패: {error}. 기존 파일 복원 실패: {restore}. 복구용 백업: {}", "Couldn't replace the program file: {error}. Couldn't restore the previous file: {restore}. Recovery backup: {}", "ファイルの置き換えに失敗: {error}。元のファイルの復元に失敗: {restore}。復旧用バックアップ: {}", "替换更新文件失败：{error}。恢复原文件失败：{restore}。恢复用备份：{}";
+                        backup.display()
+                    ),
+                ),
             };
         }
         return Ok(backup);
     }
-    Err("기존 백업을 덮어쓰지 않는 파일 이름을 확보하지 못했습니다.".into())
+    Err(tr!("기존 백업을 덮어쓰지 않는 파일 이름을 확보하지 못했습니다.", "Couldn't find a backup name that wouldn't overwrite an existing backup.", "既存のバックアップを上書きしないファイル名を確保できませんでした。", "无法获得不会覆盖现有备份的文件名。").into())
 }
 
 #[cfg(test)]

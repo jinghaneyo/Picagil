@@ -3,6 +3,7 @@ use picagil::{
     editor::Editor,
     model::{Annotation, Image, Mark, Point, Rect, Tile, Tool},
 };
+use picagil::{i18n, tr};
 use windows::{
     Win32::{
         Foundation::{E_INVALIDARG, E_OUTOFMEMORY, HWND},
@@ -14,12 +15,48 @@ use windows::{
         },
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
     },
-    core::{Error, Interface, Result, w},
+    core::{Error, HSTRING, Interface, Result},
 };
 use windows_numerics::{Matrix3x2, Vector2};
 
 #[path = "text_layout.rs"]
 mod text_layout;
+
+// 시험에서 그린 모든 문구가 지정한 칸에 들어가는지 기록한다.
+#[cfg(test)]
+pub(crate) mod overflow {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CLIPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn check(text: &str, bounds: BoxF, font: &IDWriteTextFormat) {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            let factory: IDWriteFactory =
+                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).unwrap();
+            factory
+                .CreateTextLayout(&utf16, font, 1000.0, 100.0)
+                .unwrap()
+                .GetMetrics(&mut metrics)
+                .unwrap();
+        }
+        let width = bounds.right - bounds.left;
+        if metrics.width > width {
+            CLIPPED.with(|c| {
+                c.borrow_mut()
+                    .push(format!("{text}: {:.1} > {width:.1}", metrics.width))
+            });
+        }
+    }
+
+    pub fn take() -> Vec<String> {
+        CLIPPED.with(|c| c.take())
+    }
+}
 
 #[cfg(test)]
 #[path = "render_tests.rs"]
@@ -60,6 +97,34 @@ fn pixel_format(alpha: D2D1_ALPHA_MODE) -> D2D1_PIXEL_FORMAT {
     }
 }
 
+fn ui_font(
+    factory: &IDWriteFactory,
+    size: f32,
+    weight: DWRITE_FONT_WEIGHT,
+) -> Result<IDWriteTextFormat> {
+    let lang = i18n::current();
+    unsafe {
+        let format = factory.CreateTextFormat(
+            &HSTRING::from(lang.font()),
+            None,
+            weight,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            size,
+            &HSTRING::from(match lang {
+                i18n::Lang::Ko => "ko-KR",
+                i18n::Lang::En => "en-US",
+                i18n::Lang::Ja => "ja-JP",
+                i18n::Lang::Zh => "zh-CN",
+            }),
+        )?;
+        format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        Ok(format)
+    }
+}
+
 pub struct Graphics {
     factory: ID2D1Factory,
     dwrite: IDWriteFactory,
@@ -74,26 +139,14 @@ pub struct Graphics {
 impl Graphics {
     pub fn new() -> Result<Self> {
         unsafe {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let text: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let font = |size, weight| -> Result<IDWriteTextFormat> {
-                let format = text.CreateTextFormat(
-                    w!("Malgun Gothic"),
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    w!("ko-KR"),
-                )?;
-                format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-                Ok(format)
-            };
-            let splash_heading = font(28.0, DWRITE_FONT_WEIGHT_BOLD)?;
+            let factory: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let text: IDWriteFactory =
+                DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let splash_heading = ui_font(&text, 28.0, DWRITE_FONT_WEIGHT_BOLD)?;
             let title: Vec<u16> = "Picagil".encode_utf16().collect();
-            let layout = text.CreateTextLayout(&title, &splash_heading, 292.0, 44.0)?;
+            let layout =
+                text.CreateTextLayout(&title, &splash_heading, 292.0, 44.0)?;
             let mut metrics = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut metrics)?;
             Ok(Self {
@@ -108,9 +161,9 @@ impl Graphics {
                     None,
                 )?,
                 factory,
-                heading: font(16.0, DWRITE_FONT_WEIGHT_BOLD)?,
-                label: font(13.0, DWRITE_FONT_WEIGHT_BOLD)?,
-                small: font(11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
+                heading: ui_font(&text, 16.0, DWRITE_FONT_WEIGHT_BOLD)?,
+                label: ui_font(&text, 13.0, DWRITE_FONT_WEIGHT_BOLD)?,
+                small: ui_font(&text, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
                 splash_heading,
                 splash_title_width: metrics.width.ceil(),
                 dwrite: text,
@@ -118,15 +171,33 @@ impl Graphics {
         }
     }
 
-    pub fn compose(&self, tiles: &[Tile], marks: &[Annotation], selection: Rect) -> Result<Image> {
+    /// 창과 비트맵은 유지하고 현재 언어의 화면 글꼴만 다시 만든다.
+    pub fn reload_fonts(&mut self) -> Result<()> {
+        let heading = ui_font(&self.dwrite, 16.0, DWRITE_FONT_WEIGHT_BOLD)?;
+        let label = ui_font(&self.dwrite, 13.0, DWRITE_FONT_WEIGHT_BOLD)?;
+        self.small = ui_font(&self.dwrite, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?;
+        self.heading = heading;
+        self.label = label;
+        Ok(())
+    }
+
+    pub fn compose(
+        &self,
+        tiles: &[Tile],
+        marks: &[Annotation],
+        selection: Rect,
+    ) -> Result<Image> {
         let mut image = crop(tiles, selection)?;
         if marks.is_empty() {
             return Ok(image);
         }
         // 복사는 선택 크기의 메모리 위에 확정된 도형만 원본 배율로 다시 그린다.
         unsafe {
-            let wic: IWICImagingFactory =
-                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let wic: IWICImagingFactory = CoCreateInstance(
+                &CLSID_WICImagingFactory,
+                None,
+                CLSCTX_INPROC_SERVER,
+            )?;
             let bitmap = wic.CreateBitmapFromMemory(
                 image.width,
                 image.height,
@@ -156,7 +227,11 @@ impl Graphics {
                 Ok(())
             })?;
             drop(canvas);
-            bitmap.CopyPixels(std::ptr::null(), image.width * 4, &mut image.pixels)?;
+            bitmap.CopyPixels(
+                std::ptr::null(),
+                image.width * 4,
+                &mut image.pixels,
+            )?;
         }
         Ok(image)
     }
@@ -173,7 +248,13 @@ pub fn splash_layout(bounds: Rect, dpi: f32) -> (Rect, f32) {
     (Rect::new(left, top, left + width, top + height), scale)
 }
 
-pub fn paint_splash(c: &Canvas, g: &Graphics, bounds: Rect, dpi: f32, progress: f32) {
+pub fn paint_splash(
+    c: &Canvas,
+    g: &Graphics,
+    bounds: Rect,
+    dpi: f32,
+    progress: f32,
+) {
     let (rect, scale) = splash_layout(bounds, dpi);
     let ease = |t: f32| {
         let t = t.clamp(0.0, 1.0);
@@ -191,8 +272,10 @@ pub fn paint_splash(c: &Canvas, g: &Graphics, bounds: Rect, dpi: f32, progress: 
     c.transform(Matrix3x2 {
         M11: scale,
         M22: scale,
-        M31: (rect.left - bounds.left) as f32 + (rect.width() as f32 - 292.0 * scale) * 0.5,
-        M32: (rect.top - bounds.top) as f32 + (rect.height() as f32 - 116.0 * scale) * 0.5,
+        M31: (rect.left - bounds.left) as f32
+            + (rect.width() as f32 - 292.0 * scale) * 0.5,
+        M32: (rect.top - bounds.top) as f32
+            + (rect.height() as f32 - 116.0 * scale) * 0.5,
         ..Default::default()
     });
     for n in 1..=8 {
@@ -218,7 +301,8 @@ pub fn paint_splash(c: &Canvas, g: &Graphics, bounds: Rect, dpi: f32, progress: 
     for i in [-1.0, 1.0] {
         for j in [-1.0, 1.0] {
             let spread = 5.0 * entering;
-            let corner = (logo_x + (12.25 + spread) * i, logo_y + (12.25 + spread) * j);
+            let corner =
+                (logo_x + (12.25 + spread) * i, logo_y + (12.25 + spread) * j);
             c.line(
                 (logo_x + (4.375 + spread) * i, corner.1),
                 (logo_x + (14.0 + spread) * i, corner.1),
@@ -246,7 +330,12 @@ pub fn paint_splash(c: &Canvas, g: &Graphics, bounds: Rect, dpi: f32, progress: 
         0xf5f7fa,
     );
     c.text(
-        "드래그해서 영역을 선택하세요",
+        tr!(
+            "드래그해서 영역을 선택하세요",
+            "Drag to select an area",
+            "ドラッグして範囲を選択してください",
+            "拖动以选择区域"
+        ),
         area(16.0, 72.0, 260.0, 24.0),
         &g.label,
         0xd5deeb,
@@ -283,13 +372,15 @@ fn crop(tiles: &[Tile], selection: Rect) -> Result<Image> {
         };
         let count = overlap.width() as usize * 4;
         for y in overlap.top..overlap.bottom {
-            let src = ((y - tile.bounds.top) as usize * tile.bounds.width() as usize
+            let src = ((y - tile.bounds.top) as usize
+                * tile.bounds.width() as usize
                 + (overlap.left - tile.bounds.left) as usize)
                 * 4;
             let dst = ((y - selection.top) as usize * width as usize
                 + (overlap.left - selection.left) as usize)
                 * 4;
-            pixels[dst..dst + count].copy_from_slice(&tile.pixels[src..src + count]);
+            pixels[dst..dst + count]
+                .copy_from_slice(&tile.pixels[src..src + count]);
         }
     }
     // GDI의 마지막 바이트는 알파가 아니다. 모니터 사이의 빈 구간도 불투명하다.
@@ -363,7 +454,8 @@ pub struct Canvas {
 
 impl Canvas {
     fn new(target: ID2D1RenderTarget) -> Result<Self> {
-        let brush = unsafe { target.CreateSolidColorBrush(&color(0, 1.0), None)? };
+        let brush =
+            unsafe { target.CreateSolidColorBrush(&color(0, 1.0), None)? };
         Ok(Self { target, brush })
     }
 
@@ -405,8 +497,12 @@ impl Canvas {
             radiusY: radius,
         };
         unsafe {
-            self.target
-                .DrawRoundedRectangle(&r, self.ink(rgb, 1.0), width, None)
+            self.target.DrawRoundedRectangle(
+                &r,
+                self.ink(rgb, 1.0),
+                width,
+                None,
+            )
         };
     }
 
@@ -431,7 +527,15 @@ impl Canvas {
         };
     }
 
-    pub fn text(&self, text: &str, bounds: BoxF, font: &IDWriteTextFormat, rgb: u32) {
+    pub fn text(
+        &self,
+        text: &str,
+        bounds: BoxF,
+        font: &IDWriteTextFormat,
+        rgb: u32,
+    ) {
+        #[cfg(test)]
+        overflow::check(text, bounds, font);
         let utf16: Vec<u16> = text.encode_utf16().collect();
         unsafe {
             self.target.DrawText(
@@ -465,7 +569,8 @@ impl Canvas {
         unsafe {
             match mark.tool {
                 Tool::Rectangle => {
-                    let r = area(a.X.min(b.X), a.Y.min(b.Y), dx.abs(), dy.abs());
+                    let r =
+                        area(a.X.min(b.X), a.Y.min(b.Y), dx.abs(), dy.abs());
                     self.target.DrawRectangle(&r, brush, width, None);
                 }
                 Tool::Ellipse => {
@@ -523,7 +628,12 @@ pub struct Preview {
 }
 
 impl Preview {
-    pub fn new(g: &Graphics, hwnd: HWND, bounds: Rect, software: bool) -> Result<Self> {
+    pub fn new(
+        g: &Graphics,
+        hwnd: HWND,
+        bounds: Rect,
+        software: bool,
+    ) -> Result<Self> {
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: if software {
                 D2D1_RENDER_TARGET_TYPE_SOFTWARE
@@ -543,7 +653,8 @@ impl Preview {
             },
             presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
         };
-        let target = unsafe { g.factory.CreateHwndRenderTarget(&props, &window)? };
+        let target =
+            unsafe { g.factory.CreateHwndRenderTarget(&props, &window)? };
         Ok(Self {
             canvas: Canvas::new(target.cast()?)?,
             cache: Vec::new(),
@@ -601,7 +712,8 @@ impl Preview {
                             dpiX: 96.0,
                             dpiY: 96.0,
                         };
-                        let len = size.width as usize * size.height as usize * 4;
+                        let len =
+                            size.width as usize * size.height as usize * 4;
                         if tile.pixels.len() != len {
                             return Err(Error::from(E_INVALIDARG));
                         }
@@ -626,7 +738,9 @@ impl Preview {
                 } else {
                     D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
                 };
-                unsafe { c.target.DrawBitmap(&*bitmap, Some(&dst), 1.0, filter, None) };
+                unsafe {
+                    c.target.DrawBitmap(&*bitmap, Some(&dst), 1.0, filter, None)
+                };
             }
             for (index, mark) in editor.marks.iter().enumerate() {
                 if let Some(active) = text.filter(|t| t.index == Some(index)) {
@@ -651,6 +765,36 @@ impl Preview {
             paint_ui(c);
             Ok(())
         })
+    }
+}
+
+/// 선택을 마치면 아래쪽은 복사 버튼(높이 34, 간격 6)에 양보한다.
+fn size_badge_top(
+    y: f32,
+    bottom: f32,
+    height: f32,
+    dpi: f32,
+    dragging: bool,
+) -> f32 {
+    let end = bottom.min(height);
+    if y >= 34.0 * dpi {
+        let above = y - 32.0 * dpi;
+        if !dragging && end + 40.0 * dpi > height {
+            // 버튼이 화면 끝에 막혀 선택 안쪽으로 올라오면 그 위로 비킨다.
+            above.min(end - 72.0 * dpi).max(0.0)
+        } else {
+            above
+        }
+    } else if dragging {
+        if bottom + 32.0 * dpi < height {
+            bottom + 6.0 * dpi
+        } else {
+            (bottom - 32.0 * dpi).clamp(0.0, (height - 26.0 * dpi).max(0.0))
+        }
+    } else if end + 72.0 * dpi <= height {
+        end + 46.0 * dpi
+    } else {
+        y + 6.0 * dpi
     }
 }
 
@@ -688,19 +832,7 @@ fn selection_ui(
     // 1개의 모니터에만 크기를 띄우며 가급적 선택한 이미지 바깥에 놓는다.
     if bounds.contains(top_left) {
         let bx = x.min((width - 126.0 * dpi).max(0.0));
-        // 선택을 마치면 위쪽은 복사 버튼에 양보한다.
-        let by = if editor.dragging() && y >= 34.0 * dpi {
-            y - 32.0 * dpi
-        } else if bottom + 32.0 * dpi < height {
-            let below = bottom + 6.0 * dpi;
-            if !editor.dragging() && y < 41.0 * dpi {
-                below.max(y + 46.0 * dpi).min(height - 26.0 * dpi)
-            } else {
-                below
-            }
-        } else {
-            (bottom - 32.0 * dpi).clamp(0.0, (height - 26.0 * dpi).max(0.0))
-        };
+        let by = size_badge_top(y, bottom, height, dpi, editor.dragging());
         c.transform(Matrix3x2 {
             M11: dpi,
             M22: dpi,

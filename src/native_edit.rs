@@ -1,4 +1,5 @@
 use picagil::model::Point;
+use picagil::tr;
 use windows::{
     Win32::{
         Foundation::{E_FAIL, HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -7,13 +8,15 @@ use windows::{
             Controls::{EM_GETSEL, EM_REPLACESEL, EM_SETSEL},
             Input::{
                 Ime::{
-                    CANDIDATEFORM, CFS_CANDIDATEPOS, CPS_COMPLETE, GCS_COMPSTR, HIMC,
-                    ISC_SHOWUICOMPOSITIONWINDOW, ImmGetCompositionStringW, ImmGetContext,
-                    ImmNotifyIME, ImmReleaseContext, ImmSetCandidateWindow, NI_COMPOSITIONSTR,
+                    CANDIDATEFORM, CFS_CANDIDATEPOS, CPS_COMPLETE, GCS_COMPSTR,
+                    HIMC, ISC_SHOWUICOMPOSITIONWINDOW,
+                    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
+                    ImmReleaseContext, ImmSetCandidateWindow,
+                    NI_COMPOSITIONSTR,
                 },
                 KeyboardAndMouse::{
-                    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_F4, VK_MENU,
-                    VK_NUMPAD0, VK_RETURN, VK_SHIFT, VK_TAB,
+                    GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE,
+                    VK_F4, VK_MENU, VK_NUMPAD0, VK_RETURN, VK_SHIFT, VK_TAB,
                 },
             },
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
@@ -52,7 +55,10 @@ impl NativeEdit {
                 WS_CHILD
                     | WS_VISIBLE
                     | WINDOW_STYLE(
-                        (ES_MULTILINE | ES_AUTOHSCROLL | ES_AUTOVSCROLL | ES_WANTRETURN) as u32,
+                        (ES_MULTILINE
+                            | ES_AUTOHSCROLL
+                            | ES_AUTOVSCROLL
+                            | ES_WANTRETURN) as u32,
                     ),
                 -64,
                 -64,
@@ -65,12 +71,24 @@ impl NativeEdit {
             )?
         };
         let edit = Self { hwnd };
-        if !unsafe { SetWindowSubclass(hwnd, Some(edit_proc), SUBCLASS_ID, parent.0 as usize) }
-            .as_bool()
+        if !unsafe {
+            SetWindowSubclass(
+                hwnd,
+                Some(edit_proc),
+                SUBCLASS_ID,
+                parent.0 as usize,
+            )
+        }
+        .as_bool()
         {
             return Err(Error::new(
                 E_FAIL,
-                "텍스트 입력 창의 처리를 연결하지 못했습니다.",
+                tr!(
+                    "텍스트 입력 창의 처리를 연결하지 못했습니다.",
+                    "Couldn't set up the text input window.",
+                    "テキスト入力ウィンドウを準備できませんでした。",
+                    "无法设置文字输入窗口。"
+                ),
             ));
         }
         Ok(edit)
@@ -90,7 +108,8 @@ impl NativeEdit {
     pub fn snapshot(&self) -> (String, u32, u32, bool) {
         let length = unsafe { GetWindowTextLengthW(self.hwnd) }.max(0) as usize;
         let mut text = vec![0u16; length + 1];
-        let copied = unsafe { GetWindowTextW(self.hwnd, &mut text) }.max(0) as usize;
+        let copied =
+            unsafe { GetWindowTextW(self.hwnd, &mut text) }.max(0) as usize;
         text.truncate(copied);
         let mut start = 0u32;
         let mut end = 0u32;
@@ -108,7 +127,8 @@ impl NativeEdit {
             && let Some(composition) = context.composition()
             && start <= end
             && end as usize <= text.len()
-            && let Some(composition_end) = start.checked_add(composition.len() as u32)
+            && let Some(composition_end) =
+                start.checked_add(composition.len() as u32)
         {
             // 조합은 미리보기용 복사본에만 합치고 네이티브 EDIT에는 쓰지 않는다.
             text.splice(start as usize..end as usize, composition);
@@ -167,7 +187,8 @@ impl NativeEdit {
 impl Drop for NativeEdit {
     fn drop(&mut self) {
         unsafe {
-            let _ = RemoveWindowSubclass(self.hwnd, Some(edit_proc), SUBCLASS_ID);
+            let _ =
+                RemoveWindowSubclass(self.hwnd, Some(edit_proc), SUBCLASS_ID);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -189,7 +210,9 @@ impl ImeContext {
     }
 
     fn composition(&self) -> Option<Vec<u16>> {
-        let bytes = unsafe { ImmGetCompositionStringW(self.handle, GCS_COMPSTR, None, 0) };
+        let bytes = unsafe {
+            ImmGetCompositionStringW(self.handle, GCS_COMPSTR, None, 0)
+        };
         if bytes <= 0 || bytes % 2 != 0 {
             return None;
         }
@@ -226,10 +249,17 @@ fn complete_composition(hwnd: HWND) {
         return;
     }
     if let Some(context) = ImeContext::get(hwnd)
-        && unsafe { ImmGetCompositionStringW(context.handle, GCS_COMPSTR, None, 0) } > 0
+        && unsafe {
+            ImmGetCompositionStringW(context.handle, GCS_COMPSTR, None, 0)
+        } > 0
     {
         unsafe {
-            let _ = ImmNotifyIME(context.handle, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+            let _ = ImmNotifyIME(
+                context.handle,
+                NI_COMPOSITIONSTR,
+                CPS_COMPLETE,
+                0,
+            );
         }
     }
 }
@@ -309,7 +339,12 @@ unsafe extern "system" fn edit_proc(
             complete_composition(hwnd);
             if close {
                 unsafe {
-                    let _ = PostMessageW(Some(parent), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(
+                        Some(parent),
+                        WM_CLOSE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             } else if newline {
                 unsafe {
@@ -322,7 +357,12 @@ unsafe extern "system" fn edit_proc(
                 }
             } else if select_all {
                 unsafe {
-                    SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    SendMessageW(
+                        hwnd,
+                        EM_SETSEL,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(-1)),
+                    );
                 }
                 notify(parent, hwnd, CHANGED);
             } else if let Some(event) = event {

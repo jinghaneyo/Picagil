@@ -1,4 +1,5 @@
 """사용자 프로필이 아닌 격리 사본의 단축키 파일과 창 동작을 연결한다."""
+
 import win32con as wc
 import win32file
 import win32gui as gui
@@ -18,8 +19,15 @@ copy_and_exit=None
 
 
 def locked(path, share):
-    return win32file.CreateFile(str(path), wc.GENERIC_READ, share, None,
-                                wc.OPEN_EXISTING, wc.FILE_ATTRIBUTE_NORMAL, None)
+    return win32file.CreateFile(
+        str(path),
+        wc.GENERIC_READ,
+        share,
+        None,
+        wc.OPEN_EXISTING,
+        wc.FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
 
 
 def arrow(a, code):
@@ -30,21 +38,33 @@ def arrow(a, code):
 
 
 def check(desktop, exe, key, folder):
-    path = folder/'shortcuts.ini'
+    path = folder / 'shortcuts.ini'
     path.write_text(BASE, encoding='utf8')
     if key == 'KEY-10':
-        for value in [BASE.split('\n', 1)[1], BASE+'region=F2\n', BASE+'unknown=F9\n',
-                      BASE.replace('F5', 'Ctrl+Ctrl+A'), BASE.replace('F5', 'F13'),
-                      BASE.replace('F5', 'S'), BASE.replace('arrow=', 'arrow ')]:
+        for value in [
+            BASE.split('\n', 1)[1],
+            BASE + 'region=F2\n',
+            BASE + 'unknown=F9\n',
+            BASE.replace('F5', 'Ctrl+Ctrl+A'),
+            BASE.replace('F5', 'F13'),
+            BASE.replace('F5', 'S'),
+            BASE.replace('arrow=', 'arrow '),
+        ]:
             path.write_text(value, encoding='utf8')
             with desktop.launch(exe, folder) as a:
                 a.overlay()
-                require(setting(a, 4) == 0, '잘못된 단축키 파일에서 일부만 적용됨')
-                require(path.read_text(encoding='utf8') == value, '오류 설정 덮어쓰기')
+                require(
+                    setting(a, 4) == 0, '잘못된 단축키 파일에서 일부만 적용됨'
+                )
+                require(
+                    path.read_text(encoding='utf8') == value,
+                    '오류 설정 덮어쓰기',
+                )
         return '설정 오류 7종에서 전체 기본값 복귀, 입력 파일 보존'
     if key == 'KEY-11':
-        raw = '\ufeff# test\n\n ; memo\n'+BASE.replace('region=Ctrl+R','region = ctrl + r').replace(
-            'F5','f9').replace('freehand=None','freehand=nOnE')
+        raw = '\ufeff# test\n\n ; memo\n' + BASE.replace(
+            'region=Ctrl+R', 'region = ctrl + r'
+        ).replace('F5', 'f9').replace('freehand=None', 'freehand=nOnE')
         path.write_text(raw, encoding='utf8')
         with desktop.launch(exe, folder) as a:
             a.overlay()
@@ -85,7 +105,10 @@ def check(desktop, exe, key, folder):
                 wait(lambda: not gui.IsWindow(msg), '저장 오류 창 닫기 실패')
                 button(a, h, 2)
                 wait(lambda: not gui.IsWindow(h), '저장 취소 실패')
-                require(path.read_bytes() == before and setting(a, 4) == 116, '실패 후 F5 소실')
+                require(
+                    path.read_bytes() == before and setting(a, 4) == 116,
+                    '실패 후 F5 소실',
+                )
             finally:
                 handle.Close()
             setting(a, 4, 120)
@@ -95,8 +118,14 @@ def check(desktop, exe, key, folder):
             require(setting(a, 4) == 120, '저장 재시도 후 F9 소실')
             arrow(a, 120)
         return '교체 잠금 오류 시 기존 바이트와 F5 보존, 해제 후 F9 저장·재실행'
-    config = BASE.replace('Ctrl+R','F1').replace('Shift+R','F2').replace('Shift+T','F3')
-    config = config.replace('freehand=None','freehand=A').replace('arrow=F5','arrow=Ctrl+Alt+A')
+    config = (
+        BASE.replace('Ctrl+R', 'F1')
+        .replace('Shift+R', 'F2')
+        .replace('Shift+T', 'F3')
+    )
+    config = config.replace('freehand=None', 'freehand=A').replace(
+        'arrow=F5', 'arrow=Ctrl+Alt+A'
+    )
     path.write_text(config, encoding='utf8')
     with desktop.launch(exe, folder) as a:
         a.overlay()
@@ -108,11 +137,16 @@ def check(desktop, exe, key, folder):
             a.mouse(wc.WM_LBUTTONUP, 330, 190)
             a.key(112)
             a.drag(100, 60, 400, 236)
-            require(a.finish().getpixel((50, 80)) == (244, 63, 70), '드래그 도중 도구 변경')
+            require(
+                a.finish().getpixel((50, 80)) == (244, 63, 70),
+                '드래그 도중 도구 변경',
+            )
             return 'F2 드래그 중 F3 입력에도 사각형 유지, F1 영역 선택'
         a.key(114)
         a.drag(145, 100, 335, 185)
-        h = wait(lambda: gui.FindWindowEx(a.h, 0, 'Edit', None), 'F3 편집 시작 실패')
+        h = wait(
+            lambda: gui.FindWindowEx(a.h, 0, 'Edit', None), 'F3 편집 시작 실패'
+        )
         value = 'AQA' if key == 'KEY-08' else '진행 중Z'
         for char in value:
             a.send(h, wc.WM_CHAR, ord(char))

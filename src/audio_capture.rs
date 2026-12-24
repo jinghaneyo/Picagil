@@ -1,11 +1,13 @@
+use picagil::{tr, trf};
 use std::collections::VecDeque;
 
 use windows::Win32::{
     Media::Audio::{
-        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-        AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient,
-        IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, eCapture, eConsole,
-        eRender,
+        AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient,
+        IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
+        eCapture, eConsole, eRender,
     },
     System::Com::{CLSCTX_ALL, CoCreateInstance},
 };
@@ -23,9 +25,17 @@ impl AudioCapture {
     pub fn new(system: bool, mic: bool) -> Result<Self, String> {
         let mut devices = Vec::new();
         if system || mic {
-            let enumerator: IMMDeviceEnumerator =
-                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
-                    .map_err(|error| format!("오디오 장치 열거기를 만들 수 없습니다. {error}"))?;
+            let enumerator: IMMDeviceEnumerator = unsafe {
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            }
+            .map_err(|error| {
+                trf!(
+                    "오디오 장치 열거기를 만들 수 없습니다. {error}",
+                    "Couldn't list audio devices. {error}",
+                    "オーディオデバイスを列挙できません。{error}",
+                    "无法枚举音频设备。{error}"
+                )
+            })?;
             if system {
                 devices.push(CaptureDevice::new(&enumerator, true)?);
             }
@@ -37,12 +47,26 @@ impl AudioCapture {
     }
 
     pub fn read(&mut self, frames: usize) -> Result<Vec<i16>, String> {
-        let sample_count = frames
-            .checked_mul(CHANNELS)
-            .ok_or_else(|| "요청한 오디오 프레임 수가 너무 큽니다.".to_string())?;
+        let sample_count = frames.checked_mul(CHANNELS).ok_or_else(|| {
+            tr!(
+                "요청한 오디오 프레임 수가 너무 큽니다.",
+                "Too many audio frames were requested.",
+                "要求されたオーディオフレーム数が多すぎます。",
+                "请求的音频帧数过大。"
+            )
+            .to_string()
+        })?;
         let limit = sample_count
             .checked_add(BUFFER_MARGIN_SAMPLES)
-            .ok_or_else(|| "요청한 오디오 버퍼 크기가 너무 큽니다.".to_string())?;
+            .ok_or_else(|| {
+                tr!(
+                    "요청한 오디오 버퍼 크기가 너무 큽니다.",
+                    "The requested audio buffer is too large.",
+                    "要求されたオーディオバッファーが大きすぎます。",
+                    "请求的音频缓冲区过大。"
+                )
+                .to_string()
+            })?;
         for device in &mut self.devices {
             device.collect(limit)?;
         }
@@ -63,18 +87,40 @@ struct CaptureDevice {
 }
 
 impl CaptureDevice {
-    fn new(enumerator: &IMMDeviceEnumerator, loopback: bool) -> Result<Self, String> {
+    fn new(
+        enumerator: &IMMDeviceEnumerator,
+        loopback: bool,
+    ) -> Result<Self, String> {
         let name = if loopback {
-            "시스템 소리"
+            tr!("시스템 소리", "System audio", "システム音声", "系统声音")
         } else {
-            "마이크"
+            tr!("마이크", "Microphone", "マイク", "麦克风")
         };
         let endpoint = unsafe {
-            enumerator.GetDefaultAudioEndpoint(if loopback { eRender } else { eCapture }, eConsole)
+            enumerator.GetDefaultAudioEndpoint(
+                if loopback { eRender } else { eCapture },
+                eConsole,
+            )
         }
-        .map_err(|error| format!("{name} 기본 장치를 찾을 수 없습니다. {error}"))?;
-        let client: IAudioClient = unsafe { endpoint.Activate(CLSCTX_ALL, None) }
-            .map_err(|error| format!("{name} 오디오 클라이언트를 만들 수 없습니다. {error}"))?;
+        .map_err(|error| {
+            trf!(
+                "{name} 기본 장치를 찾을 수 없습니다. {error}",
+                "{name}: no default device was found. {error}",
+                "{name}: 既定のデバイスが見つかりません。{error}",
+                "{name}：找不到默认设备。{error}"
+            )
+        })?;
+        let client: IAudioClient = unsafe {
+            endpoint.Activate(CLSCTX_ALL, None)
+        }
+        .map_err(|error| {
+            trf!(
+                "{name} 오디오 클라이언트를 만들 수 없습니다. {error}",
+                "{name}: couldn't create the audio client. {error}",
+                "{name}: オーディオクライアントを作成できません。{error}",
+                "{name}：无法创建音频客户端。{error}"
+            )
+        })?;
         let format = WAVEFORMATEX {
             wFormatTag: 1,
             nChannels: CHANNELS as u16,
@@ -84,19 +130,46 @@ impl CaptureDevice {
             wBitsPerSample: 16,
             cbSize: 0,
         };
-        let mut flags =
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
         if loopback {
             flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
         }
-        unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, &format, None) }
-            .map_err(|error| {
-                format!("{name} 48kHz 스테레오 캡처를 초기화할 수 없습니다. {error}")
-            })?;
+        unsafe {
+            client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                flags,
+                1_000_000,
+                0,
+                &format,
+                None,
+            )
+        }
+        .map_err(|error| {
+            trf!(
+                "{name} 48kHz 스테레오 캡처를 초기화할 수 없습니다. {error}",
+                "{name}: couldn't initialize 48 kHz stereo capture. {error}",
+                "{name}: 48kHz ステレオキャプチャを初期化できません。{error}",
+                "{name}：无法初始化 48kHz 立体声采集。{error}"
+            )
+        })?;
         let capture: IAudioCaptureClient = unsafe { client.GetService() }
-            .map_err(|error| format!("{name} 캡처 서비스를 가져올 수 없습니다. {error}"))?;
-        unsafe { client.Start() }
-            .map_err(|error| format!("{name} 캡처를 시작할 수 없습니다. {error}"))?;
+            .map_err(|error| {
+                trf!(
+                    "{name} 캡처 서비스를 가져올 수 없습니다. {error}",
+                    "{name}: couldn't get the capture service. {error}",
+                    "{name}: キャプチャサービスを取得できません。{error}",
+                    "{name}：无法获取采集服务。{error}"
+                )
+            })?;
+        unsafe { client.Start() }.map_err(|error| {
+            trf!(
+                "{name} 캡처를 시작할 수 없습니다. {error}",
+                "{name}: couldn't start capture. {error}",
+                "{name}: キャプチャを開始できません。{error}",
+                "{name}：无法开始采集。{error}"
+            )
+        })?;
         Ok(Self {
             client,
             capture,
@@ -108,12 +181,12 @@ impl CaptureDevice {
     fn collect(&mut self, limit: usize) -> Result<(), String> {
         trim_samples(&mut self.samples, limit);
         loop {
-            let packet_frames = unsafe { self.capture.GetNextPacketSize() }.map_err(|error| {
-                format!(
-                    "{} 오디오 패킷 크기를 확인할 수 없습니다. {error}",
-                    self.name
-                )
-            })?;
+            let packet_frames = unsafe { self.capture.GetNextPacketSize() }
+                .map_err(|error| {
+                    trf!("{} 오디오 패킷 크기를 확인할 수 없습니다. {error}", "{}: couldn't check the audio packet size. {error}", "{}: オーディオパケットのサイズを確認できません。{error}", "{}：无法确认音频数据包大小。{error}";
+                        self.name
+                    )
+                })?;
             if packet_frames == 0 {
                 return Ok(());
             }
@@ -121,20 +194,35 @@ impl CaptureDevice {
             let mut frames = 0;
             let mut flags = 0;
             unsafe {
-                self.capture
-                    .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                self.capture.GetBuffer(
+                    &mut data,
+                    &mut frames,
+                    &mut flags,
+                    None,
+                    None,
+                )
             }
-            .map_err(|error| format!("{} 오디오 버퍼를 읽을 수 없습니다. {error}", self.name))?;
+            .map_err(|error| {
+                trf!("{} 오디오 버퍼를 읽을 수 없습니다. {error}", "{}: couldn't read the audio buffer. {error}", "{}: オーディオバッファーを読み取れません。{error}", "{}：无法读取音频缓冲区。{error}"; self.name)
+            })?;
 
             if frames == 0 {
                 return Ok(());
             }
             let count = frames as usize * CHANNELS;
-            let packet_error = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-                append_samples(&mut self.samples, std::iter::repeat_n(0, count), limit);
+            let packet_error = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32
+                != 0
+            {
+                append_samples(
+                    &mut self.samples,
+                    std::iter::repeat_n(0, count),
+                    limit,
+                );
                 None
             } else if data.is_null() {
-                Some(format!("{} 오디오 버퍼 주소가 비어 있습니다.", self.name))
+                Some(
+                    trf!("{} 오디오 버퍼 주소가 비어 있습니다.", "{}: the audio buffer address is empty.", "{}: オーディオバッファーのアドレスが空です。", "{}：音频缓冲区地址为空。"; self.name),
+                )
             } else {
                 // WASAPI 버퍼의 유효 범위는 ReleaseBuffer 전까지이며 정렬을 가정하지 않는다.
                 let samples = (0..count).map(|index| unsafe {
@@ -145,14 +233,19 @@ impl CaptureDevice {
                 append_samples(&mut self.samples, samples, limit);
                 None
             };
-            let release_result = unsafe { self.capture.ReleaseBuffer(frames) }.map_err(|error| {
-                format!("{} 오디오 버퍼를 반환할 수 없습니다. {error}", self.name)
-            });
+            let release_result = unsafe { self.capture.ReleaseBuffer(frames) }
+                .map_err(|error| {
+                    trf!("{} 오디오 버퍼를 반환할 수 없습니다. {error}", "{}: couldn't release the audio buffer. {error}", "{}: オーディオバッファーを解放できません。{error}", "{}：无法释放音频缓冲区。{error}";
+                        self.name
+                    )
+                });
             match (packet_error, release_result) {
                 (Some(packet_error), Err(release_error)) => {
                     return Err(format!("{packet_error} {release_error}"));
                 }
-                (Some(error), Ok(())) | (None, Err(error)) => return Err(error),
+                (Some(error), Ok(())) | (None, Err(error)) => {
+                    return Err(error);
+                }
                 (None, Ok(())) => {}
             }
         }
@@ -162,7 +255,10 @@ impl CaptureDevice {
 impl Drop for CaptureDevice {
     fn drop(&mut self) {
         if let Err(error) = unsafe { self.client.Stop() } {
-            eprintln!("{} 오디오 캡처를 중지할 수 없습니다. {error}", self.name);
+            eprintln!(
+                "{} 오디오 캡처를 중지할 수 없습니다. {error}",
+                self.name
+            );
         }
     }
 }
@@ -183,7 +279,10 @@ fn append_samples(
     buffer.extend(samples.skip(skip));
 }
 
-fn mix_buffers(buffers: &mut [&mut VecDeque<i16>], sample_count: usize) -> Vec<i16> {
+fn mix_buffers(
+    buffers: &mut [&mut VecDeque<i16>],
+    sample_count: usize,
+) -> Vec<i16> {
     let mut output = vec![0; sample_count];
     if buffers.is_empty() {
         return output;
@@ -216,7 +315,8 @@ mod tests {
 
     #[test]
     fn averages_extremes_without_overflow_or_channel_swapping() {
-        let mut system = VecDeque::from([i16::MAX, i16::MIN, i16::MAX, i16::MIN]);
+        let mut system =
+            VecDeque::from([i16::MAX, i16::MIN, i16::MAX, i16::MIN]);
         let mut mic = VecDeque::from([i16::MAX, i16::MIN, i16::MIN, i16::MAX]);
         assert_eq!(
             mix_buffers(&mut [&mut system, &mut mic], 4),
@@ -246,7 +346,11 @@ mod tests {
         let mut buffer = VecDeque::from([1, -1, 2, -2]);
         append_samples(&mut buffer, [3, -3, 4, -4].into_iter(), 6);
         assert_eq!(buffer, VecDeque::from([2, -2, 3, -3, 4, -4]));
-        append_samples(&mut buffer, [5, -5, 6, -6, 7, -7, 8, -8].into_iter(), 6);
+        append_samples(
+            &mut buffer,
+            [5, -5, 6, -6, 7, -7, 8, -8].into_iter(),
+            6,
+        );
         assert_eq!(buffer, VecDeque::from([6, -6, 7, -7, 8, -8]));
         trim_samples(&mut buffer, 2);
         assert_eq!(buffer, VecDeque::from([8, -8]));

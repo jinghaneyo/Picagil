@@ -1,3 +1,5 @@
+use picagil::i18n::{self, Lang};
+use picagil::{tr, trf};
 use std::{cell::RefCell, task::Poll, time::Instant};
 
 use picagil::{
@@ -18,7 +20,7 @@ use windows::{
             WindowsAndMessaging::*,
         },
     },
-    core::{Error, Result as WinResult, w},
+    core::{Error, HSTRING, Result as WinResult, w},
 };
 use windows_numerics::Matrix3x2;
 
@@ -53,8 +55,14 @@ mod tests;
 
 fn capture_live_frame() -> Result<Vec<Tile>, String> {
     // 숨긴 창이 화면 합성에서 빠진 직후 원본을 한 번만 읽는다.
-    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }
-        .map_err(|e| format!("실화면을 준비하지 못했습니다. {e}"))?;
+    unsafe { windows::Win32::Graphics::Dwm::DwmFlush() }.map_err(|e| {
+        trf!(
+            "실화면을 준비하지 못했습니다. {e}",
+            "Couldn't prepare the live screen. {e}",
+            "ライブ画面を準備できませんでした。{e}",
+            "无法准备实时画面。{e}"
+        )
+    })?;
     picagil::capture::capture_desktop()
 }
 
@@ -137,12 +145,24 @@ struct Session {
 }
 
 pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
-    let mut session = Session::new(tiles, PreparedDib::try_publish)
-        .map_err(|e| format!("편집 창을 준비하지 못했습니다. {e}"))?;
+    let mut session =
+        Session::new(tiles, PreparedDib::try_publish).map_err(|e| {
+            trf!(
+                "편집 창을 준비하지 못했습니다. {e}",
+                "Couldn't prepare the editing window. {e}",
+                "編集ウィンドウを準備できませんでした。{e}",
+                "无法准备编辑窗口。{e}"
+            )
+        })?;
     match Shortcuts::load() {
         Ok(keys) => session.shortcuts = keys,
         Err(reason) => {
-            session.notice = Some(format!("기본 단축키를 사용합니다. {reason}"))
+            session.notice = Some(trf!(
+                "기본 단축키를 사용합니다. {reason}",
+                "Using default shortcuts. {reason}",
+                "既定のショートカットを使用します。{reason}",
+                "将使用默认快捷键。{reason}"
+            ))
         }
     }
     let windows: Vec<_> = session.monitors.iter().map(|m| m.window.0).collect();
@@ -172,10 +192,11 @@ pub fn run(tiles: Vec<Tile>) -> Result<(), String> {
     loop {
         match unsafe { GetMessageW(&mut message, None, 0, 0) }.0 {
             -1 => {
-                result = Err(format!(
-                    "창 메시지를 읽지 못했습니다. {}",
-                    Error::from_thread()
-                ));
+                result = Err(
+                    trf!("창 메시지를 읽지 못했습니다. {}", "Couldn't read window messages. {}", "ウィンドウメッセージを読み取れませんでした。{}", "无法读取窗口消息。{}";
+                        Error::from_thread()
+                    ),
+                );
                 break;
             }
             0 => break,
@@ -446,8 +467,8 @@ impl Session {
             .monitors
             .iter()
             .filter_map(|m| screen.intersection(m.bounds).map(|r| (m, r)))
-            .max_by_key(|(_, r)| (r.right, -r.top))?;
-        let corner = Point::new(visible.right as f64, visible.top as f64);
+            .max_by_key(|(_, r)| (r.right, r.bottom))?;
+        let corner = Point::new(visible.right as f64, visible.bottom as f64);
         Some((
             monitor.bounds,
             self.toolbar
@@ -498,8 +519,12 @@ impl Session {
             if bounds == self.toolbar.bounds
                 && let Some(tag) = &self.update_available
             {
-                self.toolbar
-                    .paint_update_hint(canvas, &self.graphics, &self.editor, tag);
+                self.toolbar.paint_update_hint(
+                    canvas,
+                    &self.graphics,
+                    &self.editor,
+                    tag,
+                );
             }
             if let Some((host, buttons)) = buttons
                 && bounds == host
@@ -623,8 +648,12 @@ impl Session {
         match launch {
             Ok(()) => self.close(),
             Err(error) => {
-                self.notice =
-                    Some(format!("업데이트 완료 · 재시작 실패: {error}"));
+                self.notice = Some(trf!(
+                    "업데이트 완료 · 재시작 실패: {error}",
+                    "Updated, but restart failed: {error}",
+                    "更新完了 · 再起動に失敗: {error}",
+                    "更新完成 · 重启失败：{error}"
+                ));
                 self.show_editor();
             }
         }
@@ -647,7 +676,14 @@ impl Session {
         let dib = self
             .graphics
             .compose(&self.tiles, &self.editor.marks, region)
-            .map_err(|e| format!("복사할 이미지를 합성할 수 없습니다. {e}"))
+            .map_err(|e| {
+                trf!(
+                    "복사할 이미지를 합성할 수 없습니다. {e}",
+                    "Couldn't compose the image to copy. {e}",
+                    "コピーする画像を合成できません。{e}",
+                    "无法合成要复制的图像。{e}"
+                )
+            })
             .and_then(|image| PreparedDib::new(&image));
         match dib {
             Ok(dib) => {
@@ -678,7 +714,7 @@ impl Session {
                     copy.remaining -= 1;
                 } else {
                     self.copy_failed(
-                        "클립보드를 열 수 없습니다. 잠시 후 복사 버튼을 다시 누르세요.".into(),
+                        tr!("클립보드를 열 수 없습니다. 잠시 후 복사 버튼을 다시 누르세요.", "Couldn't open the clipboard. Wait a moment and copy again.", "クリップボードを開けません。しばらくしてからもう一度コピーしてください。", "无法打开剪贴板。请稍后再次点击复制。").into(),
                     );
                 }
             }
@@ -732,7 +768,13 @@ impl Session {
                 .iter()
                 .any(|m| !tiles.iter().any(|t| t.bounds == m.bounds))
         {
-            return Err("모니터 구성이 바뀌었습니다. 다시 실행하세요.".into());
+            return Err(tr!(
+                "모니터 구성이 바뀌었습니다. 다시 실행하세요.",
+                "The monitor setup changed. Please restart Picagil.",
+                "モニター構成が変わりました。もう一度起動してください。",
+                "显示器配置已更改。请重新运行。"
+            )
+            .into());
         }
         // 모든 모니터를 확보한 뒤에만 이전 작업을 새 원본으로 교체한다.
         self.finish_text(false);
@@ -762,7 +804,7 @@ impl Session {
                         .any(|m| IsWindowVisible(m.window.0).as_bool())
             };
             self.notice = if still_visible {
-                Some("캡처 창을 숨길 수 없습니다. 다시 시도하세요.".into())
+                Some(tr!("캡처 창을 숨길 수 없습니다. 다시 시도하세요.", "Couldn't hide the capture window. Please try again.", "キャプチャウィンドウを非表示にできません。もう一度お試しください。", "无法隐藏截图窗口。请重试。").into())
             } else {
                 self.replace_capture().err()
             };
@@ -782,6 +824,21 @@ impl Session {
         }
         self.refocus_text();
         self.repaint();
+    }
+
+    fn set_language(&mut self, lang: Lang) {
+        let previous = i18n::current();
+        i18n::set(lang);
+        if let Err(error) = self.graphics.reload_fonts() {
+            i18n::set(previous);
+            self.notice = Some(error.to_string());
+            return;
+        }
+        // 사용자가 글꼴을 고르지 않았을 때만 새 언어의 기본 글꼴로 바꾼다.
+        if self.text_style.font == previous.font() {
+            self.text_style.font = lang.font().to_owned();
+        }
+        self.notice = dialogs::save_language(lang).err();
     }
 
     fn toggle_toolbar(&mut self) {
@@ -824,6 +881,7 @@ impl Session {
             Action::Record
             | Action::Update
             | Action::Shortcuts
+            | Action::Language
             | Action::PickColor
             | Action::Font
             | Action::Size(0) => {
@@ -844,7 +902,15 @@ impl Session {
                 .is_err()
                 {
                     self.dialog = None;
-                    self.notice = Some("설정 창을 열 수 없습니다.".into());
+                    self.notice = Some(
+                        tr!(
+                            "설정 창을 열 수 없습니다.",
+                            "Couldn't open the settings window.",
+                            "設定ウィンドウを開けません。",
+                            "无法打开设置窗口。"
+                        )
+                        .into(),
+                    );
                 }
             }
             Action::Size(delta) => self.change_font(|s| {
@@ -1137,15 +1203,19 @@ impl Session {
         match msg {
             WM_PAINT => {
                 if let Err(error) = self.paint(index) {
-                    self.fatal =
-                        Some(format!("화면을 그릴 수 없습니다. {error}"));
+                    self.fatal = Some(trf!(
+                        "화면을 그릴 수 없습니다. {error}",
+                        "Couldn't draw the screen. {error}",
+                        "画面を描画できません。{error}",
+                        "无法绘制画面。{error}"
+                    ));
                     self.close();
                 }
             }
             WM_CLOSE => self.close(),
             WM_DISPLAYCHANGE => {
                 self.fatal =
-                    Some("모니터 구성이 변경되었습니다. 다시 실행해 화면을 캡처하세요.".into());
+                    Some(tr!("모니터 구성이 변경되었습니다. 다시 실행해 화면을 캡처하세요.", "The monitor setup changed. Restart Picagil to capture the screen.", "モニター構成が変更されました。もう一度起動して画面をキャプチャしてください。", "显示器配置已更改。请重新运行并截取屏幕。").into());
                 self.close();
             }
             WM_KEYDOWN if lp.0 & (1 << 30) == 0 => {
@@ -1261,10 +1331,24 @@ fn show_recording(hwnd: HWND) {
             });
             if ready {
                 record_dialog::run(host, options, path).map(|saved| {
-                    saved.then(|| "녹화 파일을 저장했습니다.".to_string())
+                    saved.then(|| {
+                        tr!(
+                            "녹화 파일을 저장했습니다.",
+                            "The recording was saved.",
+                            "録画ファイルを保存しました。",
+                            "录制文件已保存。"
+                        )
+                        .to_string()
+                    })
                 })
             } else {
-                Err("편집 화면을 숨길 수 없습니다.".into())
+                Err(tr!(
+                    "편집 화면을 숨길 수 없습니다.",
+                    "Couldn't hide the editing window.",
+                    "編集画面を非表示にできません。",
+                    "无法隐藏编辑界面。"
+                )
+                .into())
             }
         }
         Ok(Choice::Pick(checks)) => {
@@ -1274,7 +1358,15 @@ fn show_recording(hwnd: HWND) {
                 app.action(Action::Tool(Tool::Select));
                 app.record_checks = Some(checks);
             });
-            Ok(Some("녹화 영역을 드래그하세요. Esc · 취소".into()))
+            Ok(Some(
+                tr!(
+                    "녹화 영역을 드래그하세요. Esc · 취소",
+                    "Drag to choose the recording area. Esc · Cancel",
+                    "録画する範囲をドラッグしてください。Esc · キャンセル",
+                    "请拖动选择录制区域。Esc · 取消"
+                )
+                .into(),
+            ))
         }
         Ok(Choice::Cancel) => Ok(None),
         Err(e) => Err(e),
@@ -1298,8 +1390,13 @@ fn show_recording(hwnd: HWND) {
         unsafe {
             MessageBoxW(
                 Some(hwnd),
-                &windows::core::HSTRING::from(error),
-                w!("Picagil · 화면 녹화"),
+                &HSTRING::from(error),
+                &HSTRING::from(tr!(
+                    "Picagil · 화면 녹화",
+                    "Picagil · Screen recording",
+                    "Picagil · 画面録画",
+                    "Picagil · 屏幕录制"
+                )),
                 MB_OK | MB_ICONINFORMATION,
             );
         }
@@ -1311,6 +1408,7 @@ fn show_settings(hwnd: HWND) {
         Color(u32),
         Font(TextStyle),
         Shortcuts(Shortcuts),
+        Language(Lang),
         Restart(InstalledUpdate),
     }
     let request = SESSION.with(|cell| {
@@ -1344,6 +1442,8 @@ fn show_settings(hwnd: HWND) {
         crate::update::show(hwnd).map(|update| update.map(Choice::Restart))
     } else if action == Action::Shortcuts {
         shortcut_dialog::show(hwnd, shortcuts).map(|v| v.map(Choice::Shortcuts))
+    } else if action == Action::Language {
+        dialogs::language(hwnd).map(|v| v.map(Choice::Language))
     } else if action == Action::PickColor {
         dialogs::color(hwnd, color, &mut swatches)
             .map(|rgb| rgb.map(Choice::Color))
@@ -1365,6 +1465,7 @@ fn show_settings(hwnd: HWND) {
                 return app.restart(installed);
             }
             Ok(Some(Choice::Shortcuts(keys))) => app.shortcuts = keys,
+            Ok(Some(Choice::Language(lang))) => app.set_language(lang),
             Ok(Some(Choice::Color(rgb))) => app.action(Action::Color(rgb)),
             Ok(Some(Choice::Font(font))) => {
                 app.change_font(|style| *style = font)

@@ -1,7 +1,7 @@
 use super::*;
 use crate::text_box::{Draft, Frame, PAD};
 use picagil::model::{TextAlign, TextBox};
-use windows::core::{BOOL, HSTRING};
+use windows::core::{BOOL, HSTRING, w};
 
 pub(crate) struct TextLayout {
     raw: IDWriteTextLayout,
@@ -39,9 +39,12 @@ impl Graphics {
                 TextAlign::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             })?;
             // 높이는 측정 시 제한하지 않는다. 실제 표시와 복사는 같은 상자 경계에서 자른다.
-            let raw = self
-                .dwrite
-                .CreateTextLayout(&text, &format, width, 1_000_000.0)?;
+            let raw = self.dwrite.CreateTextLayout(
+                &text,
+                &format,
+                width,
+                1_000_000.0,
+            )?;
             if style.underline && !text.is_empty() {
                 raw.SetUnderline(
                     true,
@@ -91,8 +94,13 @@ impl TextLayout {
         let (mut x, mut y) = (0.0, 0.0);
         let mut m = DWRITE_HIT_TEST_METRICS::default();
         unsafe {
-            self.raw
-                .HitTestTextPosition(index.min(self.length), false, &mut x, &mut y, &mut m)?;
+            self.raw.HitTestTextPosition(
+                index.min(self.length),
+                false,
+                &mut x,
+                &mut y,
+                &mut m,
+            )?;
         }
         Ok((
             Point::new((self.origin.X + x) as f64, (self.origin.Y + y) as f64),
@@ -120,7 +128,8 @@ impl TextLayout {
                 None,
                 &mut count,
             );
-            let mut ranges = vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
+            let mut ranges =
+                vec![DWRITE_HIT_TEST_METRICS::default(); count as usize];
             self.raw.HitTestTextRange(
                 lo,
                 len,
@@ -166,7 +175,11 @@ impl Canvas {
             self.target
                 .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
             for r in highlights {
-                self.fill(area(r.left, r.top, r.width, r.height), 0x288dff, 0.36);
+                self.fill(
+                    area(r.left, r.top, r.width, r.height),
+                    0x288dff,
+                    0.36,
+                );
             }
             self.target.DrawTextLayout(
                 origin,
@@ -187,7 +200,13 @@ impl Canvas {
         Ok(())
     }
 
-    pub(super) fn text_frame(&self, editor: &Editor, draft: &Draft, bounds: Rect, dpi: f32) {
+    pub(super) fn text_frame(
+        &self,
+        editor: &Editor,
+        draft: &Draft,
+        bounds: Rect,
+        dpi: f32,
+    ) {
         let frame = Frame::new(&editor.view, draft.value.bounds);
         let local = |p: Point| {
             (
@@ -202,7 +221,8 @@ impl Canvas {
         self.border(rect, 0.0, 0x65e8cc, 1.3 * dpi);
         for (p, _) in frame.handles() {
             let (px, py) = local(p);
-            let handle = area(px - 3.5 * dpi, py - 3.5 * dpi, 7.0 * dpi, 7.0 * dpi);
+            let handle =
+                area(px - 3.5 * dpi, py - 3.5 * dpi, 7.0 * dpi, 7.0 * dpi);
             self.fill(handle, 0xf5fffd, 1.0);
             self.border(handle, dpi, 0x097563, 1.4 * dpi);
         }

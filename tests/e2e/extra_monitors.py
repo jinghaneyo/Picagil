@@ -1,4 +1,5 @@
 """합성 모니터 배치에서 실제 오버레이 창과 DIB를 관찰한다."""
+
 import win32con as wc
 import win32event as event
 import win32gui as gui
@@ -12,8 +13,11 @@ def windows(a):
     found = {}
 
     def collect(h, _):
-        if (wp.GetWindowThreadProcessId(h)[1] == a.pid and gui.IsWindowVisible(h)
-                and gui.GetClassName(h) == 'PicagilOverlay'):
+        if (
+            wp.GetWindowThreadProcessId(h)[1] == a.pid
+            and gui.IsWindowVisible(h)
+            and gui.GetClassName(h) == 'PicagilOverlay'
+        ):
             found[gui.GetWindowRect(h)[:2]] = h
 
     gui.EnumWindows(collect, None)
@@ -38,14 +42,27 @@ def monitor(desktop, exe, key, folder):
         marker.write_text('error')
         with desktop.launch(exe, folder) as a:
             h = a.dialog('Picagil')
-            wait(lambda: any('보조 모니터 읽기 실패' in gui.GetWindowText(c)
-                             for c in children(h).values()), '캡처 실패 안내 없음')
+            wait(
+                lambda: any(
+                    '보조 모니터 읽기 실패' in gui.GetWindowText(c)
+                    for c in children(h).values()
+                ),
+                '캡처 실패 안내 없음',
+            )
             require(not a.find('PicagilOverlay'), '불완전한 편집기 노출')
             a.send(h, wc.WM_CLOSE)
-            require(event.WaitForSingleObject(a.proc, 6000) == 0 and
-                    wp.GetExitCodeProcess(a.proc) == 1, '오류 종료 실패')
-    layouts = {'MON-01': ['left', 'right'], 'MON-04': ['left', 'right'],
-               'MON-05': ['above'], 'MON-06': ['gap'], 'MON-07': ['gap']}.get(key, ['left'])
+            require(
+                event.WaitForSingleObject(a.proc, 6000) == 0
+                and wp.GetExitCodeProcess(a.proc) == 1,
+                '오류 종료 실패',
+            )
+    layouts = {
+        'MON-01': ['left', 'right'],
+        'MON-04': ['left', 'right'],
+        'MON-05': ['above'],
+        'MON-06': ['gap'],
+        'MON-07': ['gap'],
+    }.get(key, ['left'])
     for layout in layouts:
         marker.write_text(layout)
         with desktop.launch(exe, folder) as a:
@@ -67,16 +84,22 @@ def monitor(desktop, exe, key, folder):
                 settings(a)
             elif key == 'MON-04':
                 x = 1280 if left else 0
-                a.drag(x-160, 240, x+239, 479)
+                a.drag(x - 160, 240, x + 239, 479)
                 a.send(a.h, wc.WM_SYSKEYDOWN, wc.VK_F4, 1 << 29)
                 a.exit()
-                require(not a.output.exists() and not any(map(gui.IsWindow, handles.values())),
-                        '종료 후 편집 창 또는 복사 결과 잔존')
+                require(
+                    not a.output.exists()
+                    and not any(map(gui.IsWindow, handles.values())),
+                    '종료 후 편집 창 또는 복사 결과 잔존',
+                )
             elif key == 'MON-05':
                 a.h = handles[(0, -800)]
                 a.drag(0, 0, 1279, 799)
                 image = a.finish((1280, 800))
-                require(image.getpixel((1279, 799)) == (160,)*3, '마지막 픽셀 손실')
+                require(
+                    image.getpixel((1279, 799)) == (160,) * 3,
+                    '마지막 픽셀 손실',
+                )
             elif key == 'MON-06':
                 for _ in range(6):
                     a.mouse(wc.WM_MOUSEWHEEL, 300, 400, (-120 & 65535) << 16)
@@ -85,8 +108,11 @@ def monitor(desktop, exe, key, folder):
                 a.menu(140, 25)
                 a.drag(-100, 350, 100, 450)
                 image = a.finish((201, 101))
-                require(image.getpixel((99, 5)) == (160,)*3 and
-                        image.getpixel((100, 5)) == (255,)*3, '빈 영역 처리 후 경계 불일치')
+                require(
+                    image.getpixel((99, 5)) == (160,) * 3
+                    and image.getpixel((100, 5)) == (255,) * 3,
+                    '빈 영역 처리 후 경계 불일치',
+                )
             elif key == 'MON-07':
                 a.menu(40, 90)
                 a.drag(150, 100, 330, 190)
@@ -94,10 +120,16 @@ def monitor(desktop, exe, key, folder):
                 a.menu(130, 455)
                 a.exit()
                 image = a.image((3200, 1100))
-                require(image.getpixel((0, 0)) == (0,)*3 and
-                        image.getpixel((0, 1099)) == (160,)*3 and
-                        image.getpixel((3199, 0)) == (255,)*3, '전체 화면 배치 불일치')
-                require(image.getpixel((1480, 100)) == (244, 63, 70), '원본 위치의 마킹 손실')
+                require(
+                    image.getpixel((0, 0)) == (0,) * 3
+                    and image.getpixel((0, 1099)) == (160,) * 3
+                    and image.getpixel((3199, 0)) == (255,) * 3,
+                    '전체 화면 배치 불일치',
+                )
+                require(
+                    image.getpixel((1480, 100)) == (244, 63, 70),
+                    '원본 위치의 마킹 손실',
+                )
             else:
                 if key == 'MON-02':
                     a.menu(45, 145)
@@ -108,11 +140,17 @@ def monitor(desktop, exe, key, folder):
                     a.key(9)
                 a.drag(1120, 240, 1519, 479)
                 image = a.finish((400, 240))
-                require(image.getpixel((159, 5)) == (160,)*3 and
-                        image.getpixel((160, 5)) == (255,)*3, '음수 좌표 경계 불일치')
+                require(
+                    image.getpixel((159, 5)) == (160,) * 3
+                    and image.getpixel((160, 5)) == (255,) * 3,
+                    '음수 좌표 경계 불일치',
+                )
                 if key == 'MON-02':
                     for region in [(0, 0, 160, 240), (160, 0, 400, 240)]:
-                        require(len(image.crop(region).getcolors(10000)) > 1, '양쪽 화살표 누락')
+                        require(
+                            len(image.crop(region).getcolors(10000)) > 1,
+                            '양쪽 화살표 누락',
+                        )
     return {
         'MON-01': '두 시작 위치의 예상 메뉴에서 설정 및 닫기',
         'MON-02': '400×240 양쪽 화살표와 경계 159/160 확인',
@@ -126,5 +164,17 @@ def monitor(desktop, exe, key, folder):
     }[key]
 
 
-CASES = {k: monitor for k in ['BOOT-08', 'BOOT-11', 'MON-01', 'MON-02', 'MON-03',
-                               'MON-04', 'MON-05', 'MON-06', 'MON-07']}
+CASES = {
+    k: monitor
+    for k in [
+        'BOOT-08',
+        'BOOT-11',
+        'MON-01',
+        'MON-02',
+        'MON-03',
+        'MON-04',
+        'MON-05',
+        'MON-06',
+        'MON-07',
+    ]
+}

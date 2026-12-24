@@ -2,19 +2,20 @@ use crate::{
     record_dialog::{Dialog, enable, label, modal},
     update_install::{self, InstalledUpdate},
 };
+use picagil::{i18n, tr, trf};
 use serde_json::Value;
 use std::{
-    task::Poll,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    task::Poll,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
-    core::{HSTRING, w},
+    core::HSTRING,
 };
 
 #[path = "update_http.rs"]
@@ -23,10 +24,22 @@ mod http;
 const REPO: &str = "/repos/jinghaneyo/Picagil";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const MAX_SIZE: usize = 32 * 1024 * 1024;
-const ACCESS: &str =
-    "GitHub에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.";
-const INVALID: &str =
-    "릴리스의 Picagil.exe 파일 정보 또는 SHA-256 값이 올바르지 않습니다.";
+fn access() -> &'static str {
+    tr!(
+        "GitHub에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.",
+        "Couldn't connect to GitHub. Check your internet connection and try again.",
+        "GitHub に接続できません。インターネット接続を確認して、もう一度お試しください。",
+        "无法连接 GitHub。请检查网络连接后重试。"
+    )
+}
+fn invalid() -> &'static str {
+    tr!(
+        "릴리스의 Picagil.exe 파일 정보 또는 SHA-256 값이 올바르지 않습니다.",
+        "The release has invalid Picagil.exe file information or SHA-256 value.",
+        "リリースの Picagil.exe のファイル情報または SHA-256 値が正しくありません。",
+        "发布中的 Picagil.exe 文件信息或 SHA-256 值不正确。"
+    )
+}
 
 struct Release {
     tag: String,
@@ -45,25 +58,55 @@ pub(crate) fn version(s: &str) -> Result<[u16; 3], String> {
             .parse::<u16>()
             .ok()
             .filter(|v| v.to_string() == part)
-            .ok_or("정식 버전 형식은 v숫자.숫자.숫자입니다.")?;
+            .ok_or(tr!(
+                "정식 버전 형식은 v숫자.숫자.숫자입니다.",
+                "A release version must look like v1.2.3.",
+                "正式バージョンの形式は v数字.数字.数字 です。",
+                "正式版本格式为 v数字.数字.数字。"
+            ))?;
     }
     if parts.next().is_some() {
-        return Err("버전 번호에 추가 문자가 있습니다.".into());
+        return Err(tr!(
+            "버전 번호에 추가 문자가 있습니다.",
+            "The version number has extra characters.",
+            "バージョン番号に余分な文字があります。",
+            "版本号包含多余字符。"
+        )
+        .into());
     }
     Ok(result)
 }
 
 fn release(bytes: &[u8]) -> Result<Option<Release>, String> {
-    let data: Value = serde_json::from_slice(bytes)
-        .map_err(|_| "GitHub 응답을 확인할 수 없습니다.")?;
+    let data: Value = serde_json::from_slice(bytes).map_err(|_| {
+        tr!(
+            "GitHub 응답을 확인할 수 없습니다.",
+            "Couldn't read the GitHub response.",
+            "GitHub の応答を確認できません。",
+            "无法识别 GitHub 的响应。"
+        )
+    })?;
     if data["draft"] != false || data["prerelease"] != false {
-        return Err("정식 릴리스만 지원합니다.".into());
+        return Err(tr!(
+            "정식 릴리스만 지원합니다.",
+            "Only stable releases are supported.",
+            "正式リリースのみサポートしています。",
+            "仅支持正式发布版本。"
+        )
+        .into());
     }
-    let tag = data["tag_name"].as_str().ok_or("태그가 없습니다.")?;
-    let next = version(
-        tag.strip_prefix('v')
-            .ok_or("v로 시작하는 버전 태그가 필요합니다.")?,
-    )?;
+    let tag = data["tag_name"].as_str().ok_or(tr!(
+        "태그가 없습니다.",
+        "The release has no tag.",
+        "タグがありません。",
+        "没有标签。"
+    ))?;
+    let next = version(tag.strip_prefix('v').ok_or(tr!(
+        "v로 시작하는 버전 태그가 필요합니다.",
+        "The version tag must start with v.",
+        "v で始まるバージョンタグが必要です。",
+        "版本标签必须以 v 开头。"
+    ))?)?;
     if next <= version(CURRENT)? {
         return Ok(None);
     }
@@ -74,17 +117,25 @@ fn release(bytes: &[u8]) -> Result<Option<Release>, String> {
                 a["name"] == "Picagil.exe" && a["state"] == "uploaded"
             })
         })
-        .ok_or("새 버전에 Picagil.exe 파일이 없습니다.")?;
-    let asset = file["id"].as_u64().filter(|n| *n != 0).ok_or(INVALID)?;
+        .ok_or(tr!(
+            "새 버전에 Picagil.exe 파일이 없습니다.",
+            "The new version has no Picagil.exe file.",
+            "新しいバージョンに Picagil.exe がありません。",
+            "新版本中没有 Picagil.exe 文件。"
+        ))?;
+    let asset = file["id"]
+        .as_u64()
+        .filter(|n| *n != 0)
+        .ok_or_else(invalid)?;
     let size = file["size"]
         .as_u64()
         .filter(|n| (1..=MAX_SIZE as u64).contains(n))
-        .ok_or(INVALID)? as usize;
+        .ok_or_else(invalid)? as usize;
     let digest = file["digest"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or(INVALID)?;
+        .ok_or_else(invalid)?;
     Ok(Some(Release {
         tag: tag.to_owned(),
         version: next,
@@ -146,7 +197,13 @@ impl Fetch {
 
     fn poll(&mut self) -> Result<Option<http::Response>, String> {
         if self.started.elapsed() > Duration::from_secs(60) {
-            return Err("GitHub 응답 시간이 초과되었습니다.".into());
+            return Err(tr!(
+                "GitHub 응답 시간이 초과되었습니다.",
+                "GitHub took too long to respond.",
+                "GitHub の応答がタイムアウトしました。",
+                "GitHub 响应超时。"
+            )
+            .into());
         }
         if !self.worker.as_ref().is_some_and(|w| w.is_finished()) {
             return Ok(None);
@@ -155,7 +212,7 @@ impl Fetch {
             .take()
             .unwrap()
             .join()
-            .map_err(|_| ACCESS)?
+            .map_err(|_| access())?
             .map(Some)
     }
 }
@@ -200,29 +257,48 @@ impl Update {
             }
             403 | 429 => {
                 return Err(
-                    "GitHub 요청이 제한되었습니다. 잠시 후 다시 시도하세요."
+                    tr!("GitHub 요청이 제한되었습니다. 잠시 후 다시 시도하세요.", "GitHub is limiting requests. Please try again later.", "GitHub へのリクエストが制限されました。しばらくしてからもう一度お試しください。", "GitHub 请求受限。请稍后重试。")
                         .into(),
                 );
             }
             404 => {
-                return Err(
-                    "공개 저장소 또는 릴리스 파일을 찾을 수 없습니다.".into()
-                );
+                return Err(tr!(
+                    "공개 저장소 또는 릴리스 파일을 찾을 수 없습니다.",
+                    "Couldn't find the public repository or release file.",
+                    "公開リポジトリまたはリリースファイルが見つかりません。",
+                    "找不到公开仓库或发布文件。"
+                )
+                .into());
             }
             _ => {
-                return Err(format!(
-                    "GitHub 요청에 실패했습니다. HTTP {status}"
+                return Err(trf!(
+                    "GitHub 요청에 실패했습니다. HTTP {status}",
+                    "The GitHub request failed. HTTP {status}",
+                    "GitHub へのリクエストに失敗しました。HTTP {status}",
+                    "GitHub 请求失败。HTTP {status}"
                 ));
             }
         }
         match &job.request {
             Request::AccessCheck => {
-                label(h, 1320, "등록된 정식 버전이 없습니다");
+                label(
+                    h,
+                    1320,
+                    tr!(
+                        "등록된 정식 버전이 없습니다",
+                        "No stable release yet",
+                        "正式バージョンはまだありません",
+                        "尚无正式版本"
+                    ),
+                );
                 label(
                     h,
                     1330,
-                    &format!(
-                        "현재 버전  v{CURRENT}\n첫 GitHub 릴리스가 게시된 후 다시 확인하세요."
+                    &trf!(
+                        "현재 버전  v{CURRENT}\n첫 GitHub 릴리스가 게시된 후 다시 확인하세요.",
+                        "Current version  v{CURRENT}\nCheck again after the first GitHub release is published.",
+                        "現在のバージョン  v{CURRENT}\n最初の GitHub リリースの公開後にもう一度確認してください。",
+                        "当前版本  v{CURRENT}\n请在首个 GitHub 版本发布后再次检查。"
                     ),
                 );
             }
@@ -233,20 +309,37 @@ impl Update {
                     label(
                         h,
                         1330,
-                        &format!(
-                            "Picagil.exe  ·  {:.2} MB\n현재 파일은 백업합니다.\n설치가 끝나면 재시작 여부를 선택할 수 있습니다.",
+                        &trf!("Picagil.exe  ·  {:.2} MB\n현재 파일은 백업합니다.\n설치가 끝나면 재시작 여부를 선택할 수 있습니다.", "Picagil.exe  ·  {:.2} MB\nThe current file will be backed up.\nYou can choose whether to restart after installation.", "Picagil.exe  ·  {:.2} MB\n現在のファイルはバックアップされます。\nインストール後に再起動するか選択できます。", "Picagil.exe  ·  {:.2} MB\n当前文件将会备份。\n安装完成后可选择是否重启。";
                             r.size as f64 / 1048576.
                         ),
                     );
                     enable(h, IDOK.0, true);
                 } else {
-                    label(h, 1320, "최신 버전을 사용 중입니다");
-                    label(h, 1330, &format!("현재 버전  v{CURRENT}"));
+                    label(
+                        h,
+                        1320,
+                        tr!(
+                            "최신 버전을 사용 중입니다",
+                            "You have the latest version",
+                            "最新バージョンを使用しています",
+                            "当前已是最新版本"
+                        ),
+                    );
+                    label(
+                        h,
+                        1330,
+                        &trf!(
+                            "현재 버전  v{CURRENT}",
+                            "Current version  v{CURRENT}",
+                            "現在のバージョン  v{CURRENT}",
+                            "当前版本  v{CURRENT}"
+                        ),
+                    );
                 }
             }
             Request::Download(r) => {
                 if bytes.len() != r.size {
-                    return Err(INVALID.into());
+                    return Err(invalid().into());
                 }
                 let installed =
                     update_install::install(&bytes, &r.digest, r.version)?;
@@ -264,12 +357,21 @@ impl Update {
                 label(
                     h,
                     1330,
-                    &format!(
-                        "현재 버전  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil"
+                    &trf!(
+                        "현재 버전  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil",
+                        "Current version  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil",
+                        "現在のバージョン  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil",
+                        "当前版本  v{CURRENT}\nGitHub  ·  jinghaneyo/Picagil"
                     ),
                 );
                 if unsafe { SetTimer(Some(h), 1, 120, None) } == 0 {
-                    return Err("업데이트 창을 초기화하지 못했습니다.".into());
+                    return Err(tr!(
+                        "업데이트 창을 초기화하지 못했습니다.",
+                        "Couldn't initialize the update window.",
+                        "更新ウィンドウを初期化できませんでした。",
+                        "无法初始化更新窗口。"
+                    )
+                    .into());
                 }
                 self.job = Some(Fetch::start(Request::Latest)?);
             }
@@ -280,13 +382,33 @@ impl Update {
                 };
                 enable(h, IDOK.0, false);
                 if unsafe { SetTimer(Some(h), 1, 120, None) } == 0 {
-                    return Err("다운로드 타이머를 만들 수 없습니다.".into());
+                    return Err(tr!(
+                        "다운로드 타이머를 만들 수 없습니다.",
+                        "Couldn't create the download timer.",
+                        "ダウンロードタイマーを作成できません。",
+                        "无法创建下载计时器。"
+                    )
+                    .into());
                 }
-                label(h, 1320, "새 버전 다운로드 중…");
+                label(
+                    h,
+                    1320,
+                    tr!(
+                        "새 버전 다운로드 중…",
+                        "Downloading the new version…",
+                        "新しいバージョンをダウンロード中…",
+                        "正在下载新版本…"
+                    ),
+                );
                 label(
                     h,
                     1330,
-                    "다운로드가 끝나면 파일을 검증한 뒤 교체합니다.\n창을 닫으면 다운로드가 취소됩니다.",
+                    tr!(
+                        "다운로드가 끝나면 파일을 검증한 뒤 교체합니다.\n창을 닫으면 다운로드가 취소됩니다.",
+                        "The file will be verified and replaced after the download.\nClosing this window cancels the download.",
+                        "ダウンロード後にファイルを検証して置き換えます。\nウィンドウを閉じるとダウンロードはキャンセルされます。",
+                        "下载完成后将验证并替换文件。\n关闭窗口会取消下载。"
+                    ),
                 );
                 self.job = Some(Fetch::start(Request::Download(r))?);
             }
@@ -305,18 +427,43 @@ impl Dialog for Update {
         }
         if let Err(error) = self.step(h, msg, id) {
             self.job = None;
-            label(h, 1320, &format!("업데이트 확인 필요  ·  v{CURRENT}"));
-            if error.chars().count() > 105 {
+            label(
+                h,
+                1320,
+                &trf!(
+                    "업데이트 확인 필요  ·  v{CURRENT}",
+                    "Update needs attention  ·  v{CURRENT}",
+                    "更新を確認してください  ·  v{CURRENT}",
+                    "更新需要确认  ·  v{CURRENT}"
+                ),
+            );
+            // 영어는 글자 폭이 좁아 같은 영역에 두 배까지 들어간다.
+            let limit = if i18n::current() == i18n::Lang::En {
+                210
+            } else {
+                105
+            };
+            if error.chars().count() > limit {
                 label(
                     h,
                     1330,
-                    "파일 교체 중 오류가 발생했습니다. 안내에 따라 백업을 확인하세요.",
+                    tr!(
+                        "파일 교체 중 오류가 발생했습니다. 안내에 따라 백업을 확인하세요.",
+                        "An error occurred while replacing the file. Follow the message to check the backup.",
+                        "ファイルの置き換え中にエラーが発生しました。案内に従ってバックアップを確認してください。",
+                        "替换文件时出错。请按提示检查备份。"
+                    ),
                 );
                 unsafe {
                     MessageBoxW(
                         Some(h),
                         &HSTRING::from(error),
-                        w!("Picagil · 업데이트"),
+                        &HSTRING::from(tr!(
+                            "Picagil · 업데이트",
+                            "Picagil · Update",
+                            "Picagil · 更新",
+                            "Picagil · 更新"
+                        )),
                         MB_OK | MB_ICONERROR,
                     );
                 }
@@ -346,10 +493,18 @@ pub fn show(owner: HWND) -> Result<Option<InstalledUpdate>, String> {
     let choice = unsafe {
         MessageBoxW(
             Some(owner),
-            &HSTRING::from(format!(
-                "{tag} 업데이트가 완료되었습니다.\n\n지금 Picagil을 재시작하시겠습니까?\n재시작하면 현재 편집 내용은 사라집니다."
+            &HSTRING::from(trf!(
+                "{tag} 업데이트가 완료되었습니다.\n\n지금 Picagil을 재시작하시겠습니까?\n재시작하면 현재 편집 내용은 사라집니다.",
+                "{tag} has been installed.\n\nRestart Picagil now?\nRestarting discards your current edits.",
+                "{tag} への更新が完了しました。\n\nPicagil を今すぐ再起動しますか？\n再起動すると現在の編集内容は失われます。",
+                "已更新到 {tag}。\n\n现在重启 Picagil 吗？\n重启后当前编辑内容将丢失。"
             )),
-            w!("Picagil · 업데이트 완료"),
+            &HSTRING::from(tr!(
+                "Picagil · 업데이트 완료",
+                "Picagil · Update complete",
+                "Picagil · 更新完了",
+                "Picagil · 更新完成"
+            )),
             MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2,
         )
     };

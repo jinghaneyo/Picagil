@@ -240,6 +240,30 @@ fn selection_buttons_fit_beside_portrait_toolbar() {
 }
 
 #[test]
+fn selection_buttons_sit_below_and_leave_room_for_size_badge() {
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let mut toolbar = Toolbar::new(bounds, 1.0);
+    toolbar.visible = false;
+    let pair = |bottom: i32| {
+        toolbar.selection_buttons(bounds, Point::new(500.0, bottom as f64), 1.0)
+    };
+    assert_eq!(pair(300)[1].1, Rect::new(440, 306, 500, 340));
+    assert_eq!(pair(800)[1].1, Rect::new(440, 760, 500, 794));
+    for top in 0..800 {
+        for bottom in top + 1..=800 {
+            let r = pair(bottom)[0].1;
+            let badge =
+                size_badge_top(top as f32, bottom as f32, 800.0, 1.0, false);
+            assert!(badge >= 0.0 && badge + 26.0 <= 800.0);
+            assert!(
+                badge + 26.0 <= r.top as f32 || badge >= r.bottom as f32,
+                "{top}..{bottom}: {badge} {r:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn clipboard_error_stays_above_selection_buttons() {
     let bounds = Rect::new(0, 0, 1280, 800);
     let toolbar = Toolbar::new(bounds, 1.0);
@@ -639,4 +663,100 @@ fn recapture_replaces_cached_pixels_at_the_same_coordinates() {
             .unwrap();
     });
     assert_eq!(at(&output, 64, 48), [76, 87, 98, 255]);
+}
+
+// 언어 상태는 프로세스 전체에 적용되므로 언어마다 별도 시험 프로세스를 사용한다.
+#[test]
+fn every_language_fits_its_buttons_and_dialogs() {
+    use picagil::i18n::{self, LANGS, Lang};
+    use picagil::model::{TextStyle, Tool};
+    const TEST: &str =
+        "render::tests::every_language_fits_its_buttons_and_dialogs";
+    const PREFIX: &str = "PicagilLang-";
+    let Some(code) = std::env::args()
+        .find_map(|a| a.strip_prefix(PREFIX).map(str::to_owned))
+    else {
+        let children = LANGS.map(|lang| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, &format!("{PREFIX}{}", lang.code())])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+        }
+        return;
+    };
+    let lang = Lang::from_code(&code).unwrap();
+    let _apartment = Apartment::new();
+    // 실행 중 언어를 바꿀 때처럼 이미 만든 그래픽 자원의 글꼴을 교체한다.
+    let mut g = Graphics::new().unwrap();
+    i18n::set(lang);
+    g.reload_fonts().unwrap();
+    let bounds = Rect::new(0, 0, 1280, 800);
+    let screen = |text_mode, editing, moving| {
+        let mut editor = Editor::new(vec![bounds]);
+        editor.set_tool(if text_mode { Tool::Text } else { Tool::Select });
+        let mut toolbar = Toolbar::new(bounds, 1.0);
+        toolbar.update(bounds, 1.0, text_mode, editing);
+        if moving {
+            toolbar.begin_move(Point::new(1090.0, 115.0));
+        }
+        let buttons =
+            toolbar.selection_buttons(bounds, Point::new(800.0, 600.0), 1.0);
+        offscreen(&g, bounds, |preview| {
+            preview
+                .canvas
+                .draw(|c| {
+                    toolbar.paint(
+                        c,
+                        &g,
+                        &editor,
+                        bounds,
+                        &TextStyle::default(),
+                    );
+                    toolbar.paint_selection_buttons(c, &g, bounds, buttons);
+                    toolbar.paint_update_hint(c, &g, &editor, "v10.10.10");
+                    paint_splash(c, &g, bounds, 1.0, 0.5);
+                    Ok(())
+                })
+                .unwrap();
+        })
+    };
+    screen(false, false, false);
+    screen(true, true, false);
+    screen(true, false, true);
+    // 공간이 좁을 때 두 줄로 나뉘는 업데이트 안내.
+    let narrow = Rect::new(0, 0, 400, 800);
+    let toolbar = Toolbar::new(narrow, 1.0);
+    offscreen(&g, narrow, |preview| {
+        preview
+            .canvas
+            .draw(|c| {
+                let editor = Editor::new(vec![narrow]);
+                toolbar.paint_update_hint(c, &g, &editor, "v10.10.10");
+                Ok(())
+            })
+            .unwrap();
+    });
+    for id in 102..=106 {
+        let (texts, _) = crate::popup::tests::draw_dialog(id);
+        if lang != Lang::Ko {
+            for text in texts {
+                assert!(
+                    !text.chars().any(|c| ('가'..='힣').contains(&c)),
+                    "{id}: {text}"
+                );
+            }
+        }
+    }
+    let clipped = overflow::take();
+    assert!(clipped.is_empty(), "{lang:?} {clipped:#?}");
 }

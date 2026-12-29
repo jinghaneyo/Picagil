@@ -24,7 +24,7 @@ use windows::{
 const CORAL: u32 = 0xff838b;
 
 /// `picagil.rc`의 한국어 문구와 영어, 일본어, 중국어(간체) 번역이다.
-const DIALOG_TEXT: [[&str; 4]; 41] = [
+const DIALOG_TEXT: [[&str; 4]; 45] = [
     [
         "Picagil   ·   단축키 설정",
         "Picagil   ·   Shortcuts",
@@ -101,6 +101,10 @@ const DIALOG_TEXT: [[&str; 4]; 41] = [
     ["3초 후 시작", "Start in 3 s", "3秒後に開始", "3 秒后开始"],
     ["시스템 소리", "System audio", "システム音声", "系统声音"],
     ["마이크", "Microphone", "マイク", "麦克风"],
+    ["저장 방식", "Saving", "保存方法", "保存方式"],
+    ["한 파일로 저장", "Single file", "1つのファイル", "单个文件"],
+    ["나눠 저장", "Split every", "分割保存", "分段保存"],
+    ["분마다", "min", "分ごと", "分钟"],
     [
         "저장 위치를 고르면 MP4 녹화가 시작됩니다.",
         "MP4 recording starts after you choose where to save.",
@@ -197,7 +201,8 @@ pub fn handle(h: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> Option<isize> {
                 }) {
                     for id in [
                         1, 2, 1300, 1301, 1302, 1303, 1304, 1305, 1306, 1307,
-                        1310, 1311, 1320, 1321, 1322, 1200, 1340, 1341,
+                        1308, 1309, 1310, 1311, 1313, 1320, 1321, 1322, 1323,
+                        1200, 1340, 1341,
                     ]
                     .into_iter()
                     .chain(1100..=1107)
@@ -230,13 +235,15 @@ pub fn handle(h: HWND, msg: u32, wp: WPARAM, _lp: LPARAM) -> Option<isize> {
                 }
             }
             WM_CTLCOLORDLG | WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX
-            | WM_CTLCOLORBTN => {
+            | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
                 let dc = HDC(wp.0 as *mut _);
-                let fill = color(if msg == WM_CTLCOLORLISTBOX {
-                    SURFACE
-                } else {
-                    PANEL
-                });
+                let fill = color(
+                    if matches!(msg, WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT) {
+                        SURFACE
+                    } else {
+                        PANEL
+                    },
+                );
                 SetTextColor(dc, color(TEXT));
                 SetBkColor(dc, fill);
                 SetDCBrushColor(dc, fill);
@@ -350,7 +357,7 @@ fn paint(h: HWND, dc: HDC, id: usize) -> bool {
         let enabled = IsWindowEnabled(h).as_bool();
         let focus = GetFocus() == h;
         let state =
-            if matches!(id, 1 | 2 | 1200 | 1300 | 1301 | 1303..=1307 | 1311) {
+            if matches!(id, 1 | 2 | 1200 | 1300 | 1301 | 1303..=1309 | 1311) {
                 SendMessageW(h, BM_GETSTATE, None, None).0 as u32
             } else {
                 0
@@ -513,7 +520,14 @@ impl Style<'_> {
             1400..=1407 => return self.tool_label(c, g, w, h),
             1340 => return c.text(self.text, full, &g.heading, TEXT),
             1320 | 1341 => return c.text(self.text, full, &g.label, SUBTLE),
-            1321 | 1322 => {
+            1313 => {
+                // 숫자 입력란은 이 카드 위에 놓이므로 그 아래에 밑줄을 긋는다.
+                c.panel(area(1., 1., w - 2., h - 2.), 8., SURFACE, 1.);
+                c.fill(area(9., h - 9., 42., 1.), SUBTLE, 1.);
+                let unit = area(w / 2., 0., w / 2. - 6., h);
+                return c.text(self.text, unit, &g.label, TEXT);
+            }
+            1321..=1323 => {
                 c.panel(area(1., y - 6., 3., 12.), 1.5, MINT, 1.);
                 c.text(self.text, area(8., 0., 66., h), &g.label, TEXT);
                 c.fill(area(83., y, w - 84., 1.), HOVER, 1.);
@@ -585,7 +599,7 @@ impl Style<'_> {
             );
         }
         match self.id {
-            1300 | 1301 => {
+            1300 | 1301 | 1308 | 1309 => {
                 c.dot(17., y, 6.5, if self.checked { MINT } else { SUBTLE });
                 c.dot(17., y, 4.8, bg);
                 if self.checked {

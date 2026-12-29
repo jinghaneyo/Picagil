@@ -22,9 +22,15 @@ use windows::{
     core::{HSTRING, PCWSTR, PWSTR, w},
 };
 
+/// 녹화 옵션 네 개와 파일을 나눌 간격(분). 한 파일로 저장하면 간격이 없다.
+pub type Checks = ([bool; 4], Option<u32>);
+
+/// 파일을 나눌 간격(분)의 기본값.
+const MINUTES: u32 = 10;
+
 pub enum Choice {
     Cancel,
-    Pick([bool; 4]),
+    Pick(Checks),
     Start(Options, PathBuf),
 }
 
@@ -198,13 +204,22 @@ struct Setup<'a> {
     host: Rect,
     selection: Option<Rect>,
     choice: Choice,
-    checks: [bool; 4],
+    checks: Checks,
 }
 
 impl Dialog for Setup<'_> {
     fn event(&mut self, h: HWND, msg: u32, id: usize) -> Result<bool, String> {
         let button = (id & 65535) as i32;
         let checked = |n| unsafe { IsDlgButtonChecked(h, n) == BST_CHECKED.0 };
+        // 비어 있거나 숫자가 아니면 0으로 읽힌다.
+        let minutes = || unsafe { GetDlgItemInt(h, 1312, None, false) };
+        // 비워 둔 채 영역을 다시 지정해도 나눠 저장이 풀리지 않게 한다.
+        let split = || {
+            checked(1309).then(|| match minutes() {
+                0 => MINUTES,
+                m => m,
+            })
+        };
         match msg {
             WM_INITDIALOG => unsafe {
                 for (i, r) in self.screens.iter().enumerate() {
@@ -249,12 +264,18 @@ impl Dialog for Setup<'_> {
                 };
                 CheckRadioButton(h, 1300, 1301, radio)
                     .map_err(|e| e.to_string())?;
-                for (n, on) in (1304..=1307).zip(self.checks) {
+                let (checks, split) = self.checks;
+                for (n, on) in (1304..=1307).zip(checks) {
                     if on {
                         CheckDlgButton(h, n, BST_CHECKED)
                             .map_err(|e| e.to_string())?;
                     }
                 }
+                SetDlgItemInt(h, 1312, split.unwrap_or(MINUTES), false)
+                    .map_err(|e| e.to_string())?;
+                let radio = if split.is_some() { 1309 } else { 1308 };
+                CheckRadioButton(h, 1308, 1309, radio)
+                    .map_err(|e| e.to_string())?;
             },
             WM_COMMAND
                 if button == 1302 && id >> 16 == CBN_SELCHANGE as usize =>
@@ -262,12 +283,21 @@ impl Dialog for Setup<'_> {
                 CheckRadioButton(h, 1300, 1301, 1300)
                     .map_err(|e| e.to_string())?;
             },
+            WM_COMMAND if matches!(button, 1308 | 1309 | 1312) => {
+                if button == 1312 && id >> 16 == EN_CHANGE as usize {
+                    unsafe { CheckRadioButton(h, 1308, 1309, 1309) }
+                        .map_err(|e| e.to_string())?;
+                }
+                enable(h, IDOK.0, checked(1308) || minutes() > 0);
+            }
             WM_COMMAND
                 if button == 1303
                     || (button == 1301 && self.selection.is_none()) =>
             {
-                self.choice =
-                    Choice::Pick([1304, 1305, 1306, 1307].map(checked));
+                self.choice = Choice::Pick((
+                    [1304, 1305, 1306, 1307].map(checked),
+                    split(),
+                ));
                 return Ok(true);
             }
             WM_COMMAND if button == IDOK.0 => {
@@ -299,16 +329,26 @@ impl Dialog for Setup<'_> {
                 if area.width() < 33 || area.height() < 33 {
                     return Err(tr!("녹화 영역은 가로와 세로가 각각 33픽셀 이상이어야 합니다.", "The recording area must be at least 33 pixels wide and 33 pixels high.", "録画範囲は縦横それぞれ 33 ピクセル以上必要です。", "录制区域的宽和高都必须至少为 33 像素。").into());
                 }
+                let options = Options {
+                    area,
+                    pointer: checked(1304),
+                    countdown: checked(1305),
+                    system: checked(1306),
+                    mic: checked(1307),
+                    split: split(),
+                };
                 if let Some(file) = path(h)? {
-                    if file.try_exists().map_err(|e| e.to_string())? {
+                    let first = options.file(&file, 1);
+                    if first.try_exists().map_err(|e| e.to_string())? {
                         unsafe {
                             MessageBoxW(
                                 Some(h),
-                                &HSTRING::from(tr!(
-                                    "같은 이름의 파일이 있습니다. 새 이름을 선택하세요.",
-                                    "A file with this name already exists. Choose a new name.",
-                                    "同じ名前のファイルがあります。別の名前を選択してください。",
-                                    "已存在同名文件。请选择新名称。"
+                                &HSTRING::from(trf!(
+                                    "같은 이름의 파일이 있습니다. 새 이름을 선택하세요.\n\n{}",
+                                    "A file with this name already exists. Choose a new name.\n\n{}",
+                                    "同じ名前のファイルがあります。別の名前を選択してください。\n\n{}",
+                                    "已存在同名文件。请选择新名称。\n\n{}";
+                                    first.display()
                                 )),
                                 &HSTRING::from(tr!(
                                     "Picagil · 녹화 저장",
@@ -321,16 +361,7 @@ impl Dialog for Setup<'_> {
                         }
                         return Ok(false);
                     }
-                    self.choice = Choice::Start(
-                        Options {
-                            area,
-                            pointer: checked(1304),
-                            countdown: checked(1305),
-                            system: checked(1306),
-                            mic: checked(1307),
-                        },
-                        file,
-                    );
+                    self.choice = Choice::Start(options, file);
                     return Ok(true);
                 }
             }
@@ -347,13 +378,13 @@ pub fn choose(
     screens: &[Rect],
     host: Rect,
     selection: Option<Rect>,
-    checks: Option<[bool; 4]>,
+    checks: Option<Checks>,
 ) -> Result<Choice, String> {
     let mut setup = Setup {
         screens,
         host,
         selection,
-        checks: checks.unwrap_or([true, true, false, false]),
+        checks: checks.unwrap_or(([true, true, false, false], None)),
         choice: Choice::Cancel,
     };
     modal(Some(owner), 104, &mut setup)?;
@@ -530,7 +561,9 @@ pub fn probe(
     owner: HWND,
     host: Rect,
     area: Option<Rect>,
+    split: Option<u32>,
 ) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     struct Probe<'a>(Setup<'a>, bool);
     impl Dialog for Probe<'_> {
         fn event(
@@ -548,8 +581,29 @@ pub fn probe(
                     && checked(1304)
                     && checked(1305)
                     && !checked(1306)
-                    && !checked(1307);
-                return self.0.event(h, WM_COMMAND, 1303);
+                    && !checked(1307)
+                    && checked(1308) == self.0.checks.1.is_none()
+                    && checked(1308) != checked(1309);
+                // 분을 고치면 나눠 저장으로 바뀌고, 비우면 시작할 수 없다.
+                // 비운 채 영역을 지정하러 가면 기본값으로 나눠 저장을 유지한다.
+                for (minutes, valid, kept) in
+                    [(w!(""), false, MINUTES), (w!("25"), true, 25)]
+                {
+                    unsafe { SetDlgItemTextW(h, 1312, minutes) }
+                        .map_err(|e| e.to_string())?;
+                    let edited = EN_CHANGE as usize;
+                    self.0.event(h, WM_COMMAND, 1312 | edited << 16)?;
+                    let start = unsafe { GetDlgItem(Some(h), IDOK.0) }
+                        .map_err(|e| e.to_string())?;
+                    self.0.event(h, WM_COMMAND, 1303)?;
+                    self.1 &= checked(1309)
+                        && unsafe { IsWindowEnabled(start) }.as_bool() == valid
+                        && matches!(
+                            self.0.choice,
+                            Choice::Pick((_, Some(m))) if m == kept
+                        );
+                }
+                return Ok(true);
             }
             Ok(false)
         }
@@ -560,14 +614,17 @@ pub fn probe(
             screens: &screens,
             host,
             selection: area,
-            checks: [true, true, false, false],
+            checks: ([true, true, false, false], split),
             choice: Choice::Cancel,
         },
         false,
     );
     modal(Some(owner), 104, &mut probe)?;
     if !probe.1
-        || !matches!(probe.0.choice, Choice::Pick([true, true, false, false]))
+        || !matches!(
+            probe.0.choice,
+            Choice::Pick(([true, true, false, false], Some(25)))
+        )
     {
         return Err("녹화 기본 설정이 올바르지 않습니다.".into());
     }

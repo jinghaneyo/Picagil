@@ -110,8 +110,8 @@ def mutations(desktop, work, record):
         ),
         (
             'record_dialog.rs',
-            'checks.unwrap_or([true, true, false, false])',
-            'checks.unwrap_or([false, true, false, false])',
+            'checks.unwrap_or(([true, true, false, false], None))',
+            'checks.unwrap_or(([false, true, false, false], None))',
             'REC-01',
             '옵션 1304',
         ),

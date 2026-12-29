@@ -802,16 +802,19 @@ fn live_panel_button(main: HWND, id: i32) {
 fn recording_area_returns_to_settings() {
     scenario(|main, _| {
         let host = Rect::new(0, 0, 1280, 800);
-        crate::record_dialog::probe(main, host, None).unwrap();
+        crate::record_dialog::probe(main, host, None, None).unwrap();
         SESSION.with(|s| {
             let mut session = s.borrow_mut();
             let app = session.as_mut().unwrap();
             app.action(Action::Tool(Tool::Select));
-            app.record_checks = Some([false, false, true, false]);
+            app.record_checks = Some(([false, false, true, false], Some(15)));
         });
         drag(main, (100, 100), (300, 204));
         inspect(|app| {
-            assert_eq!(app.record_checks, Some([false, false, true, false]));
+            assert_eq!(
+                app.record_checks,
+                Some(([false, false, true, false], Some(15)))
+            );
             assert_eq!(app.dialog, Some(Action::Record));
             assert_eq!(
                 app.editor.copy_rect(),
@@ -835,6 +838,7 @@ fn recording_area_returns_to_settings() {
             main,
             host,
             Some(Rect::new(100, 100, 301, 205)),
+            Some(15),
         )
         .unwrap();
         send(main, WM_CLOSE, 0, 0, 0);

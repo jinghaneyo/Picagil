@@ -45,6 +45,9 @@ pub struct VideoWriter {
     _foundation: MediaFoundation,
 }
 
+// SAFETY: 모든 호출 스레드가 같은 COM MTA에 있고 한 번에 한 스레드만 사용한다.
+unsafe impl Send for VideoWriter {}
+
 impl VideoWriter {
     pub fn new(
         path: &Path,

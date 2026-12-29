@@ -65,7 +65,10 @@ def setup(a, system=False, mic=False):
 
 
 def start(a, system=False, mic=False):
-    settings = setup(a, system, mic)
+    return begin(a, setup(a, system, mic))
+
+
+def begin(a, settings):
     button(a, settings, 1)
     wait(lambda: not gui.IsWindow(settings), '녹화 설정 닫기 실패')
     panel = a.dialog('녹화')
@@ -444,6 +447,35 @@ def low_space(a, key, folder):
         detail
         + ' 합성 공간 부족에서 그때까지의 영상 저장, 새 녹화 거부, 확보 후 재녹화 확인; 실제 용량 제한 볼륨 제외'
     )
+
+
+@case('SAVE-12')
+def split_files(a, key, folder):
+    a.drag(100, 60, 419, 239)
+    kept = folder / '시험 녹화_002.mp4'
+    kept.write_bytes(b'SAVE-12')
+    h = setup(a, system=True)
+    fields = children(h)
+    require(read(fields[1308], wc.BM_GETCHECK), '한 파일 저장이 기본이 아님')
+    a.send(fields[1312], wc.EM_SETSEL, 0, -1)
+    a.send(fields[1312], wc.WM_CHAR, 8)
+    wait(lambda: not gui.IsWindowEnabled(fields[1]), '빈 시간으로 시작 허용')
+    a.send(fields[1312], wc.WM_CHAR, ord('1'))
+    wait(lambda: gui.IsWindowEnabled(fields[1]), '1분 입력 후 시작 불가')
+    require(read(fields[1309], wc.BM_GETCHECK), '나눠 저장 전환 실패')
+    panel = begin(a, h)
+    time.sleep(65)
+    stop(a, panel)
+    clean(folder)
+    require(kept.read_bytes() == b'SAVE-12', '기존 파일 훼손')
+    require(not output(folder).exists(), '번호 없는 파일 생성')
+    detail = []
+    for number, seconds in (('001', 60), ('003', 5)):
+        path = folder / f'시험 녹화_{number}.mp4'
+        detail.append(inspect_video(path, 320, 180, seconds, True))
+        for offset in (0, seconds - 2):
+            require(pcm(path, offset) > 500, '나눈 파일의 소리 누락')
+    return ' '.join(detail) + ' 빈 시간 거부, 기존 002 보존 확인'
 
 
 @case('SAVE-11')

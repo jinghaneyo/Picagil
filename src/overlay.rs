@@ -123,7 +123,7 @@ struct Session {
     text_drag: Option<TextDrag>,
     text_style: TextStyle,
     dialog: Option<Action>,
-    record_checks: Option<[bool; 4]>,
+    record_checks: Option<crate::record_dialog::Checks>,
     live: Option<Window>,
     capture_frame: fn() -> Result<Vec<Tile>, String>,
     shortcuts: Shortcuts,

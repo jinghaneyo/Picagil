@@ -3,6 +3,7 @@ use picagil::{capture::FrameCapture, model::Rect};
 use picagil::{tr, trf};
 use std::{
     fs::{self, File},
+    mem,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -40,6 +41,20 @@ pub struct Options {
     pub system: bool,
     pub mic: bool,
     pub countdown: bool,
+    /// 파일을 나눌 간격(분). 없으면 한 파일로 저장한다.
+    pub split: Option<u32>,
+}
+
+impl Options {
+    /// 나눠 저장하면 `회의.mp4`를 `회의_001.mp4`처럼 순서가 붙은 이름으로 바꾼다.
+    pub fn file(&self, path: &Path, number: u32) -> PathBuf {
+        if self.split.is_none() {
+            return path.to_owned();
+        }
+        let mut name = path.file_stem().unwrap_or_default().to_owned();
+        name.push(format!("_{number:03}.mp4"));
+        path.with_file_name(name)
+    }
 }
 
 pub enum Command {
@@ -74,8 +89,7 @@ impl Recorder {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
                     .ok()
                     .map_err(|e| e.to_string())?;
-                let result =
-                    save(&path, |temp| record(temp, options, rx, &elapsed));
+                let result = record(&path, options, rx, &elapsed);
                 unsafe { CoUninitialize() };
                 result
             })
@@ -104,15 +118,7 @@ impl Recorder {
         if !self.worker.as_ref()?.is_finished() {
             return None;
         }
-        Some(self.worker.take()?.join().unwrap_or_else(|_| {
-            Err(tr!(
-                "녹화 스레드가 중단되었습니다.",
-                "The recording thread stopped unexpectedly.",
-                "録画スレッドが中断されました。",
-                "录制线程已中断。"
-            )
-            .into())
-        }))
+        Some(join(self.worker.take()?))
     }
 }
 
@@ -125,12 +131,74 @@ impl Drop for Recorder {
     }
 }
 
-// 같은 폴더에서 인코딩을 완료한 뒤 이동한다. 녹화 중 생긴 동명 파일도 보호한다.
-// encode가 중단 원인을 돌려주면 그때까지의 영상을 저장한 뒤 원인을 오류로 알린다.
-fn save(
-    path: &Path,
-    encode: impl FnOnce(&Path) -> Result<Option<String>, String>,
-) -> Result<(), String> {
+fn join<T>(worker: JoinHandle<Result<T, String>>) -> Result<T, String> {
+    worker.join().unwrap_or_else(|_| {
+        Err(tr!(
+            "녹화 스레드가 중단되었습니다.",
+            "The recording thread stopped unexpectedly.",
+            "録画スレッドが中断されました。",
+            "录制线程已中断。"
+        )
+        .into())
+    })
+}
+
+// 인코더를 여닫는 데 걸리는 시간이 소리 장치의 버퍼(0.1초)보다 길다.
+// 파일을 바꾸는 동안 화면과 소리가 끊기지 않도록 녹화 스레드 밖에서 처리한다.
+fn aside<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<JoinHandle<Result<T, String>>, String> {
+    thread::Builder::new()
+        .spawn(move || {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+                .ok()
+                .map_err(|e| e.to_string())?;
+            let result = work();
+            unsafe { CoUninitialize() };
+            result
+        })
+        .map_err(|e| e.to_string())
+}
+
+/// 녹화 파일 하나. 마무리할 때까지 같은 폴더의 임시 파일에 쓴다.
+struct Part {
+    writer: VideoWriter,
+    temp: PathBuf,
+    path: PathBuf,
+}
+
+impl Part {
+    fn create(path: PathBuf, area: Rect, sound: bool) -> Result<Self, String> {
+        let temp = reserve(&path)?;
+        let writer = VideoWriter::new(
+            &temp,
+            (area.width() as u32).next_multiple_of(2),
+            (area.height() as u32).next_multiple_of(2),
+            FPS,
+            sound,
+        )
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temp);
+        })?;
+        Ok(Self { writer, temp, path })
+    }
+
+    fn finish(self, stopped: Option<String>) -> Result<(), String> {
+        let encoded = match (stopped, self.writer.finish()) {
+            (stopped, Ok(())) => Ok(stopped),
+            (None, Err(e)) => Err(e),
+            (Some(stopped), Err(e)) => Err(format!("{stopped}\n\n{e}")),
+        };
+        save(&self.temp, &self.path, encoded)
+    }
+
+    fn discard(self) {
+        drop(self.writer);
+        let _ = fs::remove_file(self.temp);
+    }
+}
+
+fn reserve(path: &Path) -> Result<PathBuf, String> {
     let temp = path.with_file_name(format!(
         ".picagil-{}-{}.mp4",
         std::process::id(),
@@ -147,7 +215,17 @@ fn save(
             "无法创建录制文件。{e}"
         )
     })?;
-    let stopped = match encode(&temp) {
+    Ok(temp)
+}
+
+// 인코딩을 완료한 임시 파일을 옮긴다. 녹화 중 생긴 동명 파일도 보호한다.
+// 중단 원인이 있으면 그때까지의 영상을 저장한 뒤 원인을 오류로 알린다.
+fn save(
+    temp: &Path,
+    path: &Path,
+    encoded: Result<Option<String>, String>,
+) -> Result<(), String> {
+    let stopped = match encoded {
         Ok(stopped) => stopped.map(|e| {
             trf!(
                 "녹화가 중간에 멈춰 그때까지의 영상만 저장했습니다. {e}",
@@ -192,17 +270,24 @@ fn record(
     opt: Options,
     rx: Receiver<Command>,
     elapsed: &AtomicU64,
-) -> Result<Option<String>, String> {
+) -> Result<(), String> {
     let r = opt.area;
     let mut source = FrameCapture::new(r)?;
     let sound = opt.system || opt.mic;
-    let mut writer = VideoWriter::new(
-        path,
-        (r.width() as u32).next_multiple_of(2),
-        (r.height() as u32).next_multiple_of(2),
-        FPS,
-        sound,
-    )?;
+    let mut number = 1;
+    let mut part = Part::create(opt.file(path, number), r, sound)?;
+    let mut opening: Option<JoinHandle<Result<Part, String>>> = None;
+    let mut closing = Vec::new();
+    // 여러 파일 중 어느 것의 오류인지 알 수 있게 이름을 붙인다.
+    let finish = move |part: Part, stopped| {
+        let name = part.path.display().to_string();
+        part.finish(stopped).map_err(|e| match opt.split {
+            Some(_) => format!("{name}\n{e}"),
+            None => e,
+        })
+    };
+    // 지금 파일을 시작한 시각. 파일마다 0초부터 재생되도록 뺀다.
+    let mut cut = 0;
     let mut pts = 0;
     let mut samples = 0;
     let mut checked = -1;
@@ -255,16 +340,33 @@ fn record(
                     rx.recv_timeout(deadline.saturating_sub(start.elapsed()));
                 let end = (base + (start.elapsed().as_nanos() / 100) as i64)
                     .max(pts + 1);
-                writer.video(image, pts, end - pts)?;
+                if let Some(ready) = opening.take_if(|o| o.is_finished()) {
+                    let full = mem::replace(&mut part, join(ready)?);
+                    closing.push(aside(move || finish(full, None))?);
+                    cut = pts;
+                } else if opening.is_none()
+                    && opt.split.is_some_and(|minutes| {
+                        pts - cut >= i64::from(minutes) * 60 * SECOND
+                    })
+                {
+                    number += 1;
+                    while opt.file(path, number).exists() {
+                        number += 1;
+                    }
+                    let path = opt.file(path, number);
+                    opening =
+                        Some(aside(move || Part::create(path, r, sound))?);
+                }
+                part.writer.video(image, pts - cut, end - pts)?;
                 if let Some(a) = &mut audio {
                     let target = end * RATE / SECOND;
                     while samples < target {
                         let next = target.min(samples + RATE / 10);
                         let pcm = a.read((next - samples) as usize)?;
                         let time = samples * SECOND / RATE;
-                        writer.audio(
+                        part.writer.audio(
                             &pcm,
-                            time,
+                            (time - cut).max(0),
                             next * SECOND / RATE - time,
                         )?;
                         samples = next;
@@ -289,6 +391,7 @@ fn record(
     })()
     .err();
     if pts == 0 {
+        part.discard();
         return Err(stopped.unwrap_or_else(|| {
             tr!(
                 "녹화 준비 중 취소했습니다. 파일을 저장하지 않았습니다.",
@@ -299,10 +402,21 @@ fn record(
             .into()
         }));
     }
-    match (stopped, writer.finish()) {
-        (stopped, Ok(())) => Ok(stopped),
-        (None, Err(e)) => Err(e),
-        (Some(stopped), Err(e)) => Err(format!("{stopped}\n\n{e}")),
+    let last = finish(part, stopped);
+    // 다음 파일을 준비하는 사이에 멈췄다면 쓰지 않은 파일을 지운다.
+    if let Some(Ok(unused)) = opening.map(join) {
+        unused.discard();
+    }
+    let errors: Vec<_> = closing
+        .into_iter()
+        .map(join)
+        .chain([last])
+        .filter_map(Result::err)
+        .collect();
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n\n"))
     }
 }
 
@@ -313,14 +427,11 @@ mod tests {
     fn concurrent_destination_is_never_overwritten() {
         let path = std::env::temp_dir()
             .join(format!("picagil-conflict-{}.mp4", std::process::id()));
-        let mut recovery = PathBuf::new();
-        let result = save(&path, |p| {
-            recovery = p.to_owned();
-            fs::write(p, b"video").unwrap();
-            File::create_new(&path).unwrap();
-            fs::write(&path, b"other").unwrap();
-            Ok(None)
-        });
+        let recovery = reserve(&path).unwrap();
+        fs::write(&recovery, b"video").unwrap();
+        File::create_new(&path).unwrap();
+        fs::write(&path, b"other").unwrap();
+        let result = save(&recovery, &path, Ok(None));
         assert!(
             result
                 .unwrap_err()
@@ -338,15 +449,9 @@ mod tests {
             .join(format!("picagil-save-{}.mp4", std::process::id()));
         File::create_new(&path).unwrap();
         fs::write(&path, b"original").unwrap();
-        let mut partial = PathBuf::new();
-        assert!(
-            save(&path, |p| {
-                partial = p.to_owned();
-                fs::write(p, b"partial").unwrap();
-                Err("중단".into())
-            })
-            .is_err()
-        );
+        let partial = reserve(&path).unwrap();
+        fs::write(&partial, b"partial").unwrap();
+        assert!(save(&partial, &path, Err("중단".into())).is_err());
         assert!(!partial.exists());
         assert_eq!(fs::read(&path).unwrap(), b"original");
         fs::remove_file(path).unwrap();
@@ -356,14 +461,11 @@ mod tests {
     fn interrupted_recording_is_saved_and_reported() {
         let path = std::env::temp_dir()
             .join(format!("picagil-stopped-{}.mp4", std::process::id()));
-        let mut temp = PathBuf::new();
-        let mut interrupted = || {
-            let result = save(&path, |p| {
-                temp = p.to_owned();
-                fs::write(p, b"video").unwrap();
-                Ok(Some("장치 연결 끊김".into()))
-            });
-            (result.unwrap_err(), temp.clone())
+        let interrupted = || {
+            let temp = reserve(&path).unwrap();
+            fs::write(&temp, b"video").unwrap();
+            let result = save(&temp, &path, Ok(Some("장치 연결 끊김".into())));
+            (result.unwrap_err(), temp)
         };
         assert!(interrupted().0.contains("장치 연결 끊김"));
         assert_eq!(fs::read(&path).unwrap(), b"video");
@@ -373,6 +475,29 @@ mod tests {
         assert!(error.contains(&temp.display().to_string()), "{error}");
         fs::remove_file(temp).unwrap();
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn split_files_are_numbered_in_order() {
+        let path = Path::new(r"D:\녹화\주간 회의.v2.MP4");
+        let name = |split, number| {
+            let options = Options {
+                area: Rect::new(0, 0, 64, 64),
+                pointer: false,
+                system: false,
+                mic: false,
+                countdown: false,
+                split,
+            };
+            options.file(path, number)
+        };
+        assert_eq!(name(None, 1), path);
+        assert_eq!(
+            [1, 12, 1000].map(|n| name(Some(10), n)),
+            ["001", "012", "1000"].map(|n| PathBuf::from(format!(
+                r"D:\녹화\주간 회의.v2_{n}.mp4"
+            )))
+        );
     }
 
     #[test]

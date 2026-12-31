@@ -65,6 +65,8 @@ fn wic_output_is_pixel_identical_when_drawing_zoomed_and_selecting_backwards() {
             (Tool::Ellipse, (240, 120), (300, 160)),
             (Tool::Arrow, (380, 190), (330, 110)),
             (Tool::Pen, (90, 210), (410, 210)),
+            (Tool::Line, (130, 75), (215, 80)),
+            (Tool::Line, (330, 150), (325, 195)),
         ] {
             editor.set_tool(tool);
             let screen = |(x, y): (i32, i32)| {
@@ -103,6 +105,8 @@ fn wic_output_is_pixel_identical_when_drawing_zoomed_and_selecting_backwards() {
     }
     let thickness = (20..40).filter(|&x| at(&normal, x, 50)[1] < 100).count();
     assert_eq!(thickness, 4);
+    assert_eq!(at(&normal, 75, 15), [0x46, 0x3f, 0xf4, 255]);
+    assert_eq!(at(&normal, 230, 120), [0x46, 0x3f, 0xf4, 255]);
 }
 
 #[test]
@@ -177,6 +181,14 @@ fn menu_background_drags_and_buttons_keep_their_actions() {
     assert_eq!(
         menu.hit(Point::new(1130., 224.)),
         Some(Action::Tool(Tool::Rectangle))
+    );
+    assert_eq!(
+        menu.hit(Point::new(1130., 333.)),
+        Some(Action::Tool(Tool::Text))
+    );
+    assert_eq!(
+        menu.hit(Point::new(1211., 333.)),
+        Some(Action::Tool(Tool::Line))
     );
     menu.begin_move(margin);
     menu.move_to(Point::new(30., 224.), bounds, 1.);

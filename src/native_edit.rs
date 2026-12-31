@@ -9,7 +9,7 @@ use windows::{
             Input::{
                 Ime::{
                     CANDIDATEFORM, CFS_CANDIDATEPOS, CPS_COMPLETE, GCS_COMPSTR,
-                    HIMC, ISC_SHOWUICOMPOSITIONWINDOW,
+                    GCS_RESULTSTR, HIMC, ISC_SHOWUICOMPOSITIONWINDOW,
                     ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
                     ImmReleaseContext, ImmSetCandidateWindow,
                     NI_COMPOSITIONSTR,
@@ -284,6 +284,15 @@ unsafe extern "system" fn edit_proc(
     parent: usize,
 ) -> LRESULT {
     let parent = HWND(parent as *mut _);
+    let mut lp = lp;
+    if message == WM_IME_COMPOSITION && lp.0 != 0 {
+        // 조합 중인 글자는 snapshot이 그린다. EDIT에는 확정 문자열만 전달한다.
+        lp.0 &= GCS_RESULTSTR.0 as isize;
+        if lp.0 == 0 {
+            notify(parent, hwnd, CHANGED);
+            return LRESULT(0);
+        }
+    }
     // 조합 확정 문자를 동기적으로 반영해 뒤따르는 줄바꿈보다 먼저 입력한다.
     let message = if message == WM_IME_CHAR {
         WM_CHAR

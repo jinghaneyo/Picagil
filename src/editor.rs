@@ -168,6 +168,15 @@ impl Editor {
                 if drag.mark.points.last() != Some(&source) {
                     drag.mark.points.push(source);
                 }
+            } else if drag.mark.tool == Tool::Line {
+                let start = drag.mark.points[0];
+                let dx = (source.x - start.x).abs();
+                let dy = (source.y - start.y).abs();
+                drag.mark.points[1] = if dx >= dy {
+                    Point::new(source.x, start.y)
+                } else {
+                    Point::new(start.x, source.y)
+                };
             } else {
                 drag.mark.points[1] = source;
             }
@@ -542,6 +551,28 @@ mod tests {
     }
 
     #[test]
+    fn line_snaps_to_dominant_axis_in_preview_and_when_finished() {
+        let mut editor = editor();
+        editor.set_tool(Tool::Line);
+        let start = Point::new(50.0, 60.0);
+        assert!(editor.begin(start));
+        editor.drag(Point::new(10.0, 70.0));
+        assert_eq!(
+            editor.draft().unwrap().points,
+            [start, Point::new(10.0, 60.0)]
+        );
+        editor.finish(Point::new(55.0, 20.0));
+        assert_eq!(
+            shape(&editor.marks[0]).points,
+            [start, Point::new(50.0, 20.0)]
+        );
+        editor.undo();
+        assert!(editor.marks.is_empty());
+        editor.redo();
+        assert_eq!(shape(&editor.marks[0]).tool, Tool::Line);
+    }
+
+    #[test]
     fn clicks_never_commit_marks_or_selection() {
         let mut editor = editor();
         for tool in [
@@ -549,6 +580,7 @@ mod tests {
             Tool::Ellipse,
             Tool::Arrow,
             Tool::Pen,
+            Tool::Line,
             Tool::Select,
         ] {
             editor.set_tool(tool);

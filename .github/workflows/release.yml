@@ -1,4 +1,4 @@
-name: Picagil Windows 릴리스
+name: Picagil 릴리스
 
 on:
   push:
@@ -8,7 +8,11 @@ permissions:
   contents: read
 
 jobs:
+  portable:
+    uses: ./.github/workflows/portable.yml
+
   release:
+    needs: portable
     runs-on: windows-2022
     permissions:
       contents: write
@@ -28,7 +32,7 @@ jobs:
       - name: Windows x64 빌드 및 파일 속성 확인
         shell: pwsh
         run: |
-          cargo build --release --locked
+          cargo build --release --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-Item -LiteralPath 'target\x86_64-pc-windows-msvc\release\picagil.exe'
           $expected = $env:GITHUB_REF_NAME.Substring(1) + '.0'
@@ -37,8 +41,17 @@ jobs:
             throw '파일 속성과 릴리스 태그가 다릅니다.'
           }
           Copy-Item -LiteralPath $exe.FullName -Destination Picagil.exe
+      - name: macOS 및 Linux 산출물 받기
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: Picagil-*
+          path: portable-release
+          merge-multiple: true
       - name: 실행 파일을 GitHub Releases에 게시
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$env:GITHUB_REF_NAME" Picagil.exe LICENSE --verify-tag --generate-notes
+        run: |
+          $assets = @(Get-ChildItem -LiteralPath portable-release -File | Select-Object -ExpandProperty FullName)
+          if ($assets.Count -ne 3) { throw 'macOS 및 Linux 산출물 수가 다릅니다.' }
+          gh release create "$env:GITHUB_REF_NAME" Picagil.exe LICENSE @assets --verify-tag --generate-notes

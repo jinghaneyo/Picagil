@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicU8, Ordering};
+#[cfg(windows)]
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,11 +55,13 @@ impl Lang {
         LANGS.into_iter().find(|lang| lang.code() == code)
     }
 
-    /// Windows 표시 언어를 따르고 지원하지 않는 언어는 영어로 표시한다.
+    /// 운영체제의 표시 언어를 따르고 지원하지 않는 언어는 영어로 표시한다.
+    #[cfg(windows)]
     pub fn system() -> Self {
         Self::from_langid(unsafe { GetUserDefaultUILanguage() })
     }
 
+    #[cfg(windows)]
     fn from_langid(id: u16) -> Self {
         // 하위 10비트는 지역과 무관한 기본 언어다.
         match id & 0x3ff {
@@ -67,6 +70,15 @@ impl Lang {
             0x04 => Self::Zh,
             _ => Self::En,
         }
+    }
+
+    #[cfg(not(windows))]
+    pub fn system() -> Self {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+            .and_then(|locale| Self::from_code(locale.split(['_', '-', '.', '@']).next()?))
+            .unwrap_or(Self::En)
     }
 }
 
@@ -104,7 +116,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_language_selects_supported_language_or_english() {
+    fn language_codes_round_trip() {
+        #[cfg(windows)]
         for (id, lang) in [
             (0x0412, Lang::Ko),
             (0x0409, Lang::En),

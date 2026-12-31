@@ -1,6 +1,6 @@
 [package]
 name = "picagil"
-version = "0.5.5"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.93"
 license = "MIT"
@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
 sha2 = "0.10"
 windows-numerics = "0.3.1"
 windows = { version = "0.62.2", features = [
@@ -44,12 +46,19 @@ windows = { version = "0.62.2", features = [
 [build-dependencies]
 embed-resource = "3.0.12"
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 windows = { version = "0.62.2", features = [
   "Win32_Security",
   "Win32_System_StationsAndDesktops",
   "Win32_System_Threading",
 ] }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+fontdb = "0.23"
+rfd = "0.15"
+xcap = "0.11"
 
 [profile.release]
 strip = "symbols"

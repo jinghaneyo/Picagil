@@ -57,6 +57,8 @@ flowchart LR
 
 ### 기술 선택과 코드 경계
 
+macOS와 Linux는 `src/portable/`에서 eframe, xcap, arboard를 사용한다. 도형·선택·텍스트 데이터와 이력은 Windows와 같은 `model`·`editor` 모듈을 사용한다. 화면 픽셀은 각 플랫폼 캡처 결과를 공통 BGRX 타일로 변환하고, 편집 표시와 복사본에는 같은 도형·텍스트 배치를 사용한다. 녹화는 대상 모니터에서 캡처한 프레임을 선택 영역에 맞춰 잘라 FFmpeg로 전달한다. Windows 진입점과 빌드 리소스는 Windows 타깃에 적용한다.
+
 하나의 Cargo 패키지에서 `src/lib.rs`가 편집·캡처·클립보드 모듈을 공개한다. 실행 파일은 이 모듈과 창·렌더링 코드를 연결한다.
 
 | 파일                                     | 책임                                                                           | 선택 근거                                                                                                                                                                                                                                                                                                                            |
@@ -176,7 +178,7 @@ flowchart LR
 
 1. 편집 세션당 한 개의 화면 밖 Windows `EDIT`가 문자 입력·선택·클립보드 텍스트 명령을 받는다. `WM_CHAR`와 [WM_IME_CHAR](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-char)를 포함한 변경 뒤에 자식 창 핸들을 담은 통지를 보내고, 현재 자식의 내용과 UTF-16 선택 범위를 읽는다. 다른 편집 창으로 포커스가 이동해도 입력은 활성 글상자로 전달한다.
 2. `VK_PROCESSKEY`는 [ImmGetVirtualKey](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetvirtualkey)로 `TranslateMessage` 전에 원래 키를 확인한다. `Enter`와 `Ctrl+Enter`는 조합을 완료한 뒤 각각 상자 확정과 CRLF 삽입으로 처리한다. Windows가 전달한 유니코드 조합 확정 문자를 동기적으로 처리해, 마지막 음절이 개행 뒤에 밀리거나 도구 전환 시 누락되는 현상을 막는다. 대응 문자 메시지와 키 반복으로 같은 명령이 중복되지 않게 한다.
-   입력기에서 [조합 중인 문자열](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetcompositionstringw)을 읽어, 선택 영역을 대체한 복사본을 미리보기에만 사용한다. [기본 조합 창](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-setcontext)을 숨기고 글자와 선택 강조를 직접 그린다. 후보 목록은 Windows가 표시한다.
+   입력기에서 [조합 중인 문자열](https://learn.microsoft.com/en-us/windows/win32/api/imm/nf-imm-immgetcompositionstringw)을 읽어, 선택 영역을 대체한 복사본을 미리보기에만 사용한다. [조합 변경 메시지](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-composition)의 문자열은 확정된 것만 `EDIT`에 전달해 조합 중인 음절이 본문과 미리보기에 중복 삽입되는 것을 막는다. [기본 조합 창](https://learn.microsoft.com/en-us/windows/win32/intl/wm-ime-setcontext)을 숨기고 글자와 선택 강조를 직접 그린다. 후보 목록은 Windows가 표시한다.
 3. [글꼴 대화상자](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/ns-commdlg-choosefontw)는 크기를 1/10포인트로 반환한다. 96 DPI 기준 픽셀로 반올림하고 8~144px로 제한한다. 색상은 `COLORREF`와 RGB 순서를 변환한다. 공용 대화상자를 열기 전에 세션의 가변 참조를 놓고, 닫힌 뒤에는 다시 글상자에 포커스를 둔다.
 4. DirectWrite 레이아웃 하나에 상자별 서식, 안쪽 여백 6px, 줄바꿈과 정렬을 적용한다. 클릭 위치를 글자 인덱스로 바꾸고 [HitTestTextPosition](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-hittesttextposition)으로 커서 위치를 구한다. 글자 선택 강조와 깜박이는 커서는 편집 화면에서만 그린다.
 

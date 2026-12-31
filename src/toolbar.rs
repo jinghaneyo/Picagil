@@ -227,8 +227,10 @@ impl Toolbar {
                 ),
             ));
         }
-        buttons
-            .push((Action::Tool(Tool::Text), area(14.0, 183.0, 156.0, 34.0)));
+        buttons.extend([
+            (Action::Tool(Tool::Text), area(14.0, 183.0, 75.0, 34.0)),
+            (Action::Tool(Tool::Line), area(95.0, 183.0, 75.0, 34.0)),
+        ]);
         buttons.push((Action::PickColor, area(89.0, 221.0, 81.0, 22.0)));
         for (i, rgb) in [
             Style::default().color,
@@ -824,19 +826,28 @@ impl Toolbar {
                     c.text("S", area(132.0, r.top, 33.0, 40.0), &g.small, fg);
                 }
                 Action::Tool(Tool::Text) => {
-                    c.line((28.0, cy - 6.0), (40.0, cy - 6.0), fg, 2.0);
-                    c.line((34.0, cy - 6.0), (34.0, cy + 7.0), fg, 2.0);
+                    c.line((23.0, cy - 6.0), (33.0, cy - 6.0), fg, 2.0);
+                    c.line((28.0, cy - 6.0), (28.0, cy + 7.0), fg, 2.0);
                     c.text(
                         tr!("글자", "Text", "文字", "文字"),
-                        area(47.0, r.top, 36.0, 34.0),
+                        area(36.0, r.top, 33.0, 34.0),
                         &g.label,
                         fg,
                     );
                     c.text(
                         "T",
-                        area(132.0, r.top, 33.0, 34.0),
+                        area(69.0, r.top, 14.0, 34.0),
                         &g.small,
                         if active { fg } else { SUBTLE },
+                    );
+                }
+                Action::Tool(Tool::Line) => {
+                    let name = tool_icon(c, Tool::Line, r.left + 16.0, cy, fg);
+                    c.text(
+                        name,
+                        area(r.left + 27.0, r.top, 41.0, 34.0),
+                        &g.label,
+                        fg,
                     );
                 }
                 Action::Tool(tool) => {
@@ -1082,6 +1093,10 @@ fn tool_icon(c: &Canvas, tool: Tool, x: f32, y: f32, fg: u32) -> &'static str {
             }
             c.line((x + 1.0, y - 6.0), (x + 6.0, y - 1.0), fg, 1.6);
             tr!("자유선", "Pen", "ペン", "画笔")
+        }
+        Tool::Line => {
+            c.line((x - 7.0, y), (x + 7.0, y), fg, 2.0);
+            tr!("직선", "Line", "直線", "直线")
         }
         Tool::Select => tr!("영역 선택", "Select", "範囲選択", "选择区域"),
         Tool::Text => tr!("글자", "Text", "文字", "文字"),

@@ -1,10 +1,12 @@
-# Picagil 0.5.5
+# Picagil 0.6.0
 
-Windows x64용 화면 캡처·마킹 도구다. 실행한 순간의 화면에서 문제를 표시한 다음, 선택한 영역이나 전체 화면을 복사해 AI 입력창에 붙여넣을 수 있다.
+Windows x64, macOS, Linux용 화면 캡처·마킹 도구다. 실행한 순간의 화면에서 문제를 표시한 다음, 선택한 영역이나 전체 화면을 복사해 AI 입력창에 붙여넣을 수 있다.
 
 [MIT 라이선스](../LICENSE) · [기능별 E2E 시험 시나리오](../tests/e2e/README.md) · [자동 실행과 결과 해석](../tests/e2e/automation.md)
 
 ## 바로 사용하기
+
+아래 순서는 Windows 기준이다. macOS와 Linux의 조작 및 지원 범위는 [macOS와 Linux에서 사용하기](#macos와-linux에서-사용하기)를 참고한다.
 
 1. 캡처하려는 내용을 화면에 띄우고 프로젝트 폴더의 **`Picagil.exe`**를 실행한다. 자주 쓴다면 작업 표시줄에서 실행하면 탐색기 창이 캡처에 섞이지 않는다.
 2. 포인터가 있던 모니터 중앙에 **Picagil** 안내가 살짝 커졌다가 약 1초 후 사라진다. Windows에서 애니메이션 효과를 끄면 같은 크기의 안내가 움직임 없이 표시된다. 안내가 사라지기 전에도 **영역 선택**이 기본으로 켜져 있어 바로 드래그하면 복사할 범위가 잡힌다. 표시를 추가하려면 오른쪽에서 사각형·타원·화살표·자유선이나 **글자**를 고른다. 휠로 100%보다 크게 확대한 뒤 마우스 오른쪽 버튼을 누른 채 끌면 화면이 따라온다.
@@ -12,6 +14,8 @@ Windows x64용 화면 캡처·마킹 도구다. 실행한 순간의 화면에서
 4. 선택 영역 오른쪽 아래의 **복사**를 누르면 선택과 편집 화면이 유지된다. 복사하고 창을 닫으려면 **복사 후 종료** 또는 `Enter`를 누른다. 창이 닫히면 AI 입력창에 `Ctrl+V`로 붙여넣는다. 전송 전에 이미지에 필요한 부분만 들어갔는지 확인한다.
 
 **전체 화면을 복사하려면** 오른쪽 메뉴의 **전체 복사**를 누른다. 캡처된 모든 모니터가 배치 그대로 원본 크기의 이미지 한 장으로 클립보드에 복사되고 편집 창이 닫힌다. 확정한 마킹과 글상자도 포함되며, 모니터 배치 사이의 빈 공간은 검게 채워진다. 글상자 입력 중이면 `Enter`로 입력을 마친 뒤 누른다.
+
+**가로선이나 세로선을 그리려면** 오른쪽 메뉴의 **직선**을 고르고 시작점에서 드래그한다. 가로로 더 많이 움직이면 가로선, 세로로 더 많이 움직이면 세로선이 표시된다. 마우스 버튼을 놓으면 선택한 색상과 굵기로 확정된다.
 
 **메뉴가 화면을 가릴 때** **Picagil** 이름 바로 위에 항상 보이는 **끌어 이동** 막대를 마우스 왼쪽 버튼으로 끌어 옮긴다. 이름이나 메뉴 안 빈 곳을 잡아도 된다. 다른 모니터로도 옮길 수 있다. 이동 중 `Esc`를 누르면 원래 자리로 돌아간다. 배율 숫자를 누르면 화면이 원래 배율로 돌아간다. 메뉴를 잠시 숨기거나 다시 표시하려면 `Tab`을 누른다.
 
@@ -112,16 +116,36 @@ Picagil의 저작권 표기는 Copyright (c) 2026 jinghaneyo이며 [MIT 라이�
 
 업데이트 조회와 실행 파일 다운로드에만 네트워크를 사용하며 사용자 화면·마킹·녹화 영상은 전송하지 않는다.
 
+## macOS와 Linux에서 사용하기
+
+- macOS 14 이상에서는 CPU에 맞는 Picagil 앱을 실행하고, 시스템 설정의 개인정보 보호 및 보안에서 화면 기록 권한을 허용한다. 녹화에 마이크를 넣으려면 마이크 권한도 필요하다. CI 산출물은 임시 서명으로 묶으므로 첫 실행에서 Gatekeeper 확인이 필요할 수 있다. [Mac에서 앱을 안전하게 열기](https://support.apple.com/ko-kr/102445)
+- Linux 릴리스는 Ubuntu 24.04 x64를 기준으로 빌드하며, 실행 환경에 XCB와 PipeWire 런타임이 필요하다. Wayland에서는 컴포지터가 제공하는 화면 캡처 프로토콜이나 포털을 사용하므로 데스크톱에 따라 권한 창이 열릴 수 있다. 이미지 복사에는 Wayland 클립보드 프로토콜 또는 X11 클립보드가 필요하다. 운영체제에 Noto Sans CJK 등의 글꼴과 입력기가 있으면 한글 입력과 표시를 사용할 수 있다.
+- 실행하면 캡처한 화면이 편집 창에 표시된다. 오른쪽 도구막대에서 사각형, 타원, 화살표, 자유선, 직선, 글자를 고를 수 있다. **영역 선택**으로 복사 범위를 지정하고 **복사** 또는 **복사 후 종료**를 누른다. **전체 복사**는 모니터들을 한 이미지로 합친다. 모니터 배율이 서로 다르면 배치에 공백이나 겹침이 생길 수 있다.
+- **실화면**을 누르면 작은 조작 창이 남는다. **순간캡처**는 편집할 새 화면을 불러오고 **편집 복귀**는 기존 편집으로 돌아간다. Wayland에서 순간캡처 뒤 편집 창이 자동으로 돌아오지 않으면 작업 표시줄이나 앱 전환기로 Picagil 창을 선택한다.
+- **녹화**는 모니터 한 대 또는 그 안의 선택 영역을 MP4로 기록한다. FFmpeg와 H.264 인코더(`libx264`)가 필요하다. Linux의 시스템 소리와 마이크는 PulseAudio 또는 PipeWire의 PulseAudio 호환 소스를 쓰며 `pactl`이 필요하다. macOS는 마이크와 포인터 표시를 지원하며 시스템 소리는 지원하지 않는다. Linux의 포인터 표시는 화면 캡처 백엔드에서 결정한다.
+- **설정**에서 언어와 단축키를 저장하고, 새 버전이 있으면 GitHub 다운로드를 열 수 있다. 버전 확인에는 `curl`이 필요하다. 자동 교체는 Windows에서 지원한다.
+
+macOS와 Linux의 글상자는 처음 그릴 때 크기를 지정하고 클릭해서 내용을 다시 편집할 수 있다. 기존 상자 이동·크기 조절, 녹화 일시정지·재개 및 녹화 중 절전 방지는 Windows에서 지원한다.
+
 ## 소스에서 빌드하기
 
 Windows x64, Rust 1.93 이상과 MSVC 대상, Visual Studio의 C++ 빌드 도구 및 Windows SDK가 필요하다. 프로젝트 루트에서 PowerShell로 실행한다.
 
 ```powershell
-cargo build --release --locked
+cargo build --release --locked --target x86_64-pc-windows-msvc
 .\target\x86_64-pc-windows-msvc\release\picagil.exe
 ```
 
-`.cargo/config.toml`은 Windows x64 MSVC와 정적 C 런타임 연결을 지정한다. 의존성 버전은 `Cargo.lock`에 고정한다. `build.rs`가 `resources/`의 DPI 매니페스트, 아이콘과 Windows 파일 속성의 버전 정보를 실행 파일에 넣고, 실행 파일과 같은 폴더에 있는 DLL을 불러오지 않도록 링크 옵션을 지정한다. 버전은 Cargo 설정, 매니페스트와 `resources/version.rc`에서 함께 관리한다. 루트의 `Picagil.exe`는 로컬 사용을 위한 릴리스 복사본으로, 소스 관리 대상에서 제외한다. 다시 빌드하면 `target` 아래 파일이 갱신된다. 처음 실행할 때 별도 설정 파일은 필요 없다. 새 `vX.Y.Z` 태그를 push하면 `.github/workflows/release.yml`이 Windows 실행 파일을 빌드해 GitHub Releases에 게시하도록 구성한다.
+`.cargo/config.toml`은 Windows x64 MSVC에 정적 C 런타임 연결을 지정한다. 의존성 버전은 `Cargo.lock`에 고정한다. `build.rs`가 `resources/`의 DPI 매니페스트, 아이콘과 Windows 파일 속성의 버전 정보를 실행 파일에 넣고, 실행 파일과 같은 폴더에 있는 DLL을 불러오지 않도록 링크 옵션을 지정한다. 버전은 Cargo 설정, 매니페스트와 `resources/version.rc`에서 함께 관리한다. 루트의 `Picagil.exe`는 로컬 사용을 위한 릴리스 복사본으로, 소스 관리 대상에서 제외한다. 다시 빌드하면 `target` 아래 파일이 갱신된다. 처음 실행할 때 별도 설정 파일은 필요 없다.
+
+macOS는 Xcode Command Line Tools가 필요하다. Ubuntu 24.04에서는 `pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev`로 빌드 의존성을 준비한다. 해당 운영체제에서 다음 명령을 실행한다.
+
+```sh
+cargo build --release --locked
+./target/release/picagil
+```
+
+Apple Silicon은 `aarch64-apple-darwin`, Intel Mac은 `x86_64-apple-darwin`, Linux x64는 `x86_64-unknown-linux-gnu`를 `--target`으로 선택할 수 있다. 타깃을 명시하면 바이너리가 `target/<타깃>/release/` 아래에 생성된다. GitHub Actions는 macOS와 Linux를 대상 러너에서 시험하고 빌드한다. 릴리스 작업은 같은 태그의 Windows 실행 파일, macOS 앱과 Linux 바이너리를 묶는다.
 
 ## 개발과 검증
 

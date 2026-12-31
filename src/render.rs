@@ -602,6 +602,7 @@ impl Canvas {
                     sink.Close()?;
                     self.target.FillGeometry(&head, brush, None);
                 }
+                Tool::Line => self.target.DrawLine(a, b, brush, width, None),
                 Tool::Pen => {
                     let path = g.factory.CreatePathGeometry()?;
                     let sink = path.Open()?;

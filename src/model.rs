@@ -62,6 +62,7 @@ pub enum Tool {
     Ellipse,
     Arrow,
     Pen,
+    Line,
     Text,
     Select,
 }

@@ -482,6 +482,7 @@ fn native_window_input_and_shutdown_on_an_inactive_desktop() {
         right_drag_is_zoom_only_and_text_cancellation_keeps_the_original();
         text_input_survives_overlay_focus_changes();
         ime_completion_precedes_line_break_commit_and_tool_change();
+        ime_preedit_is_not_inserted_in_native_text();
         return_to_text_and_resize_large_font_from_top_left();
         move_toolbar_and_draw_on_the_uncovered_image();
         draft_and_finished_history_are_independent();
@@ -644,6 +645,35 @@ fn ime_completion_precedes_line_break_commit_and_tool_change() {
             assert!(app.active.is_none() && !app.closing);
         });
         assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 0);
+        click_tool(main, Action::Close);
+    });
+}
+
+fn ime_preedit_is_not_inserted_in_native_text() {
+    use windows::Win32::UI::Input::Ime::{CS_INSERTCHAR, CS_NOMOVECARET};
+
+    scenario(|main, _| {
+        key(main, VK_T, false);
+        drag(main, (100, 120), (490, 265));
+        type_text("한");
+        let edit = text_hwnd();
+        send(edit, WM_IME_STARTCOMPOSITION, 0, 0, 0);
+        unsafe {
+            SendMessageW(
+                edit,
+                WM_IME_COMPOSITION,
+                Some(WPARAM('한' as usize)),
+                Some(LPARAM((CS_INSERTCHAR | CS_NOMOVECARET) as isize)),
+            );
+        }
+        pump_text();
+        inspect(|app| {
+            assert_eq!(app.active.as_ref().unwrap().draft.value.text, "한");
+        });
+        send(edit, WM_IME_CHAR, '한' as usize, 1, 0);
+        send(edit, WM_IME_ENDCOMPOSITION, 0, 0, 0);
+        key(edit, VK_RETURN, false);
+        inspect(|app| assert_eq!(text_at(app, 0).text, "한한"));
         click_tool(main, Action::Close);
     });
 }

@@ -1,0 +1,69 @@
+name: Picagil macOS·Linux 빌드
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            archive: Picagil-linux-x86_64.tar.gz
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            archive: Picagil-macos-aarch64.zip
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: Picagil-macos-x86_64.zip
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_TARGET: ${{ matrix.target }}
+      ARCHIVE: ${{ matrix.archive }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Rust와 Linux 시스템 의존성 준비
+        shell: bash
+        run: |
+          rustup toolchain install 1.93.0 --profile minimal --target "$BUILD_TARGET"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y pkg-config libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl-dev libgbm-dev libdrm-dev ffmpeg
+          fi
+      - name: 시험 및 릴리스 빌드
+        shell: bash
+        run: |
+          cargo +1.93.0 test --locked --target "$BUILD_TARGET"
+          cargo +1.93.0 build --release --locked --target "$BUILD_TARGET"
+      - name: 실행 파일 묶기
+        shell: bash
+        run: |
+          mkdir -p portable-release
+          binary="target/$BUILD_TARGET/release/picagil"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            version="$(cargo +1.93.0 pkgid --locked | sed 's/.*#//')"
+            bundle="target/Picagil.app"
+            mkdir -p "$bundle/Contents/MacOS"
+            install -m 755 "$binary" "$bundle/Contents/MacOS/Picagil"
+            cp resources/Info.plist "$bundle/Contents/Info.plist"
+            plutil -replace CFBundleShortVersionString -string "$version" "$bundle/Contents/Info.plist"
+            plutil -replace CFBundleVersion -string "$version" "$bundle/Contents/Info.plist"
+            codesign --force --sign - "$bundle"
+            codesign --verify --strict "$bundle"
+            ditto -c -k --keepParent "$bundle" "portable-release/$ARCHIVE"
+          else
+            tar -czf "portable-release/$ARCHIVE" -C "target/$BUILD_TARGET/release" picagil -C "$GITHUB_WORKSPACE" LICENSE
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.archive }}
+          path: portable-release/${{ matrix.archive }}
+          if-no-files-found: error
